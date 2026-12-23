@@ -51,16 +51,17 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 One design is one JSON document (`.planwright` file, `pw_doc::DesignDocument`). Plan, 3D, drawings, cut lists and quotes are all **derived**; never store derived data (wall polygons, room polygons, areas).
 
 ```text
-DesignDocument { schemaVersion: 1, units: "mm",
+DesignDocument { schemaVersion: 2, units: "mm",
   meta { gridSize 100, defaultWallThickness 200, defaultWallHeight 2700 },
   vertices: { id → Vertex { id, x, y } },
   walls:    { id → Wall { id, a, b, thickness 50..600, height 1000..6000 } },
   openings: { id → Opening { id, wallId, kind door|window, offset (a → centre), width, height,
                              sillHeight, hinge a|b, swing positive|negative } },
+  roomLabels: { id → RoomLabel { id, x, y, name } }   (schema 2: names only; outlines and areas are derived)
   items: [] (stage 4), electrical: [] (stage 5) }
 ```
 
-IDs: `v_`, `w_`, `o_` + 10 random characters. Maps are ordered (`BTreeMap`) so files diff cleanly. Any schema change bumps `SCHEMA_VERSION` and adds a migration; a document from a newer build is refused, never half-read.
+IDs: a prefix and a number (`v12`, `w7`, `o3`, `r2`), from `pw_doc::next_id`, readable in scripts and agent output. Maps are ordered (`BTreeMap`) so files diff cleanly. Any schema change bumps `SCHEMA_VERSION` and adds a migration; a document from a newer build is refused, never half-read.
 
 ### Invariants (checked after every command from stage 1)
 
@@ -92,4 +93,4 @@ For professional designers: the precision of Linear and the calm of a drafting t
 
 ## 9. Commands to know
 
-`cargo run -p planwright` (desktop) · `cd apps/planwright-web && trunk serve` (web, http://127.0.0.1:8080) · `cargo xtask ci` · `cargo xtask layers` · `cargo xtask wasm`
+`cargo run -p planwright` (desktop) · `cargo run -p planwright-cli -- run --script examples/two-bedroom-flat.json --export plan.svg` (headless) · `cargo run -p planwright-cli -- commands` (every command and its parameters) · `cd apps/planwright-web && trunk serve` (web, http://127.0.0.1:8080) · `cargo xtask ci` · `cargo xtask layers` · `cargo xtask wasm`

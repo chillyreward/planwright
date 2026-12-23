@@ -106,6 +106,155 @@ pub fn format_mm(v: Mm) -> String {
     format!("{}{} mm", if v < 0 { "\u{2212}" } else { "" }, out)
 }
 
+/// A point on segment `a → b` and how far along it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Projection {
+    /// 0 at `a`, 1 at `b` (clamped to the segment).
+    pub t: f64,
+    pub point: Vec2,
+    pub distance: f64,
+}
+
+/// Closest point to `p` on segment `a → b`.
+pub fn project_on_segment(p: Vec2, a: Vec2, b: Vec2) -> Projection {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let t = if len2 <= f64::EPSILON {
+        0.0
+    } else {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    };
+    let point = a + ab * t;
+    Projection {
+        t,
+        point,
+        distance: (p - point).length(),
+    }
+}
+
+/// 2D cross product (z of the 3D cross).
+pub fn cross(a: Vec2, b: Vec2) -> f64 {
+    a.x * b.y - a.y * b.x
+}
+
+/// Where segment `p1 → p2` meets `q1 → q2`, as `(t, u)` along each, when they cross or touch.
+/// Parallel and collinear segments return `None`; overlaps are found with [`collinear_overlap`].
+pub fn segment_intersection(p1: Vec2, p2: Vec2, q1: Vec2, q2: Vec2) -> Option<(f64, f64)> {
+    let r = p2 - p1;
+    let s = q2 - q1;
+    let denom = cross(r, s);
+    if denom.abs() < 1e-9 {
+        return None;
+    }
+    let qp = q1 - p1;
+    let t = cross(qp, s) / denom;
+    let u = cross(qp, r) / denom;
+    const E: f64 = 1e-9;
+    ((-E..=1.0 + E).contains(&t) && (-E..=1.0 + E).contains(&u)).then_some((t, u))
+}
+
+/// True when two segments lie on one line and share more than a point.
+pub fn collinear_overlap(p1: Vec2, p2: Vec2, q1: Vec2, q2: Vec2) -> bool {
+    let r = p2 - p1;
+    let len = r.length();
+    if len <= f64::EPSILON {
+        return false;
+    }
+    // Both ends of q within 0.5 mm of the line through p.
+    let off = |q: Vec2| cross(r, q - p1).abs() / len;
+    if off(q1) > 0.5 || off(q2) > 0.5 {
+        return false;
+    }
+    let along = |q: Vec2| (q - p1).dot(r) / (len * len);
+    let (a, b) = (along(q1), along(q2));
+    let (lo, hi) = (a.min(b), a.max(b));
+    let overlap = hi.min(1.0) - lo.max(0.0);
+    overlap * len > 0.5
+}
+
+/// Signed area of a polygon (shoelace). With +y down, a clockwise-on-screen ring is positive.
+pub fn signed_area(poly: &[Vec2]) -> f64 {
+    let n = poly.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut s = 0.0;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        s += a.x * b.y - b.x * a.y;
+    }
+    s / 2.0
+}
+
+/// Area-weighted centre of a simple polygon (falls back to the vertex average).
+pub fn centroid(poly: &[Vec2]) -> Vec2 {
+    let a = signed_area(poly);
+    let n = poly.len();
+    if a.abs() < 1e-9 || n < 3 {
+        let mut c = Vec2::default();
+        for p in poly {
+            c = c + *p;
+        }
+        return if n == 0 { c } else { c * (1.0 / n as f64) };
+    }
+    let (mut cx, mut cy) = (0.0, 0.0);
+    for i in 0..n {
+        let (p, q) = (poly[i], poly[(i + 1) % n]);
+        let f = p.x * q.y - q.x * p.y;
+        cx += (p.x + q.x) * f;
+        cy += (p.y + q.y) * f;
+    }
+    Vec2::new(cx / (6.0 * a), cy / (6.0 * a))
+}
+
+/// Even-odd point-in-polygon test.
+pub fn point_in_polygon(p: Vec2, poly: &[Vec2]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n.wrapping_sub(1);
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[j]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Intersection of two infinite lines (point + direction), or `None` when parallel.
+pub fn line_intersection(p: Vec2, d: Vec2, q: Vec2, e: Vec2) -> Option<Vec2> {
+    let denom = cross(d, e);
+    if denom.abs() < 1e-9 {
+        return None;
+    }
+    let t = cross(q - p, e) / denom;
+    Some(p + d * t)
+}
+
+/// A point of a label or polygon guaranteed inside: the centroid when it is inside, otherwise the
+/// middle of the widest horizontal span through the centroid's height.
+pub fn interior_point(poly: &[Vec2]) -> Vec2 {
+    let c = centroid(poly);
+    if point_in_polygon(c, poly) {
+        return c;
+    }
+    let mut xs = Vec::new();
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.y > c.y) != (b.y > c.y) {
+            xs.push(a.x + (c.y - a.y) * (b.x - a.x) / (b.y - a.y));
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    let best = xs
+        .chunks(2)
+        .filter(|w| w.len() == 2)
+        .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+    best.map_or(c, |w| Vec2::new((w[0] + w[1]) / 2.0, c.y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +269,44 @@ mod tests {
     #[test]
     fn rounding_happens_only_to_whole_millimetres() {
         assert_eq!(Vec2::new(1000.4, -2.6).round_mm(), PointMm::new(1000, -3));
+    }
+
+    #[test]
+    fn crossing_segments_meet_in_the_middle() {
+        let (t, u) = segment_intersection(
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(5.0, -5.0),
+            Vec2::new(5.0, 5.0),
+        )
+        .unwrap();
+        assert!((t - 0.5).abs() < 1e-9 && (u - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_square_has_its_area_and_centre() {
+        let sq = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(4.0, 0.0),
+            Vec2::new(4.0, 4.0),
+            Vec2::new(0.0, 4.0),
+        ];
+        assert!((signed_area(&sq).abs() - 16.0).abs() < 1e-9);
+        let c = centroid(&sq);
+        assert!((c.x - 2.0).abs() < 1e-9 && (c.y - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_l_shape_label_lands_inside() {
+        let l = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(10.0, 1.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(1.0, 10.0),
+            Vec2::new(0.0, 10.0),
+        ];
+        assert!(point_in_polygon(interior_point(&l), &l));
     }
 
     #[test]
