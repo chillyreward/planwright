@@ -11,8 +11,10 @@ rustup default stable
 rustup target add wasm32-unknown-unknown
 TRUNK_VERSION=0.22.3
 if ! command -v trunk >/dev/null; then
+  mkdir -p "$HOME/.local/bin"
+  export PATH="$HOME/.local/bin:$PATH"
   curl -sSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
-    | tar xz -C "$HOME/.cargo/bin"
+    | tar xz -C "$HOME/.local/bin"
 fi
 cd apps/planwright-web
 trunk build --release
