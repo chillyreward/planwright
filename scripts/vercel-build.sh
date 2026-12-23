@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Builds the web app on Vercel: installs Rust and Trunk, then writes apps/planwright-web/dist.
 set -euo pipefail
-if ! command -v cargo >/dev/null; then
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+# Vercel's image may carry a cargo without rustup; install rustup so the wasm target can be added.
+if ! command -v rustup >/dev/null; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
 fi
-source "$HOME/.cargo/env"
+export PATH="$HOME/.cargo/bin:$PATH"
+[ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
+rustup default stable
 rustup target add wasm32-unknown-unknown
 TRUNK_VERSION=0.22.3
 if ! command -v trunk >/dev/null; then
