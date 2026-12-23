@@ -1,7 +1,5 @@
-node_modules/
-.next/
-.env
-.env.local
-.env*.local
-coverage/
+/target
+/apps/planwright-web/dist
+*.planwright.autosave
+.DS_Store
 .vercel
