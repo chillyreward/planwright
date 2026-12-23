@@ -91,7 +91,7 @@ impl PlanView {
                 } else if scroll != Vec2::ZERO {
                     // A plain wheel zooms (CAD habit); a trackpad's two-finger scroll pans.
                     if scroll.x == 0.0 && ui.input(|i| !i.any_touches()) {
-                        self.zoom_about(rect, p, (scroll.y * 0.0025).exp());
+                        self.zoom_about(rect, p, (scroll.y * 0.0015).exp());
                     } else {
                         self.origin += scroll;
                     }
@@ -151,6 +151,11 @@ impl PlanView {
             }
         };
         if show_minor {
+            // Zoomed right in, a finer tenth of the grid appears too (10 mm on a 100 mm grid).
+            let fine = minor / 10;
+            if fine >= 1 && (fine as f32) * self.scale >= 12.0 {
+                lines(fine, TOKENS.grid_minor.gamma_multiply(0.5), false);
+            }
             lines(minor, TOKENS.grid_minor, true);
         }
         lines(major, TOKENS.grid_major, false);

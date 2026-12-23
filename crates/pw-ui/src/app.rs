@@ -211,7 +211,12 @@ impl eframe::App for PlanwrightApp {
             .show(ui, |ui| self.properties(ui));
         CentralPanel::no_frame().show(ui, |ui| {
             let grid = self.session.document().meta.grid_size;
-            self.hover = self.view.show(ui, grid).hover;
+            let hover = self.view.show(ui, grid).hover;
+            if hover != self.hover {
+                // The status bar was drawn before the canvas this frame: draw once more so it is current.
+                self.hover = hover;
+                ui.ctx().request_repaint();
+            }
         });
     }
 }
