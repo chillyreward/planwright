@@ -175,8 +175,8 @@ impl PlanwrightApp {
             };
             ui.label(RichText::new(pos).family(theme::numbers()));
             ui.separator();
-            // Shown as the drawing scale 1:N at a nominal 96 px per inch screen.
-            let one_to = (1.0 / (self.view.scale() * 96.0 / 25.4)).round();
+            // The drawing scale 1:N, taking a screen pixel as 1/96 inch (0.2646 mm).
+            let one_to = ((96.0 / 25.4) / self.view.scale()).round();
             ui.label(RichText::new(format!("1:{one_to}")).family(theme::numbers()));
             ui.separator();
             match &self.message {

@@ -120,14 +120,14 @@ impl PlanView {
     fn draw_grid(&self, painter: &egui::Painter, rect: Rect, grid_mm: i64) {
         let tl = self.to_plan(rect, rect.min);
         let br = self.to_plan(rect, rect.max);
-        // Minor lines only when they are at least 7 px apart; major lines every metre (or coarser
+        // Minor lines only when they are at least 12 px apart; major lines every metre (or coarser
         // when zoomed far out), so the grid never turns into a grey wash.
         let mut major = 1000_i64;
         while (major as f32) * self.scale < 24.0 {
             major *= 10;
         }
         let minor = grid_mm;
-        let show_minor = (minor as f32) * self.scale >= 7.0 && minor < major;
+        let show_minor = (minor as f32) * self.scale >= 12.0 && minor < major;
         let lines = |step: i64, color: egui::Color32, skip_major: bool| {
             let x0 = (tl.x / step as f64).floor() as i64;
             let x1 = (br.x / step as f64).ceil() as i64;
