@@ -658,28 +658,41 @@ impl Editor {
             if !rect.contains(p) {
                 continue;
             }
+            // Only write what fits inside the room on screen, so small rooms stay legible.
+            let mut bb = Rect::NOTHING;
+            for q in &r.floor {
+                bb.extend_with(view.to_screen(rect, *q));
+            }
             let name = r.name.as_deref().unwrap_or("Room");
+            let area = format!("{:.2} m²", r.area_m2());
+            let name_font = FontId::new(14.0, strong());
+            let area_font = FontId::new(12.5, numbers());
+            let name_w = painter
+                .layout_no_wrap(name.to_owned(), name_font.clone(), TOKENS.ink)
+                .size()
+                .x;
+            let area_w = painter
+                .layout_no_wrap(area.clone(), area_font.clone(), TOKENS.ink)
+                .size()
+                .x;
             let colour = if r.name.is_some() {
                 TOKENS.ink
             } else {
                 TOKENS.ink_muted
             };
-            text_centered(
-                &painter,
-                p - Vec2::new(0.0, 9.0),
-                name,
-                FontId::new(14.0, strong()),
-                colour,
-                0.0,
-            );
-            text_centered(
-                &painter,
-                p + Vec2::new(0.0, 9.0),
-                &format!("{:.2} m²", r.area_m2()),
-                FontId::new(12.5, numbers()),
-                TOKENS.ink_muted,
-                0.0,
-            );
+            if bb.width() >= name_w.max(area_w) + 12.0 && bb.height() >= 44.0 {
+                text_centered(&painter, p - Vec2::new(0.0, 9.0), name, name_font, colour, 0.0);
+                text_centered(
+                    &painter,
+                    p + Vec2::new(0.0, 9.0),
+                    &area,
+                    area_font,
+                    TOKENS.ink_muted,
+                    0.0,
+                );
+            } else if bb.width() >= area_w + 8.0 && bb.height() >= 20.0 {
+                text_centered(&painter, p, &area, area_font, TOKENS.ink_muted, 0.0);
+            }
         }
         let doc = match &self.preview {
             Some((d, _, _)) => d,

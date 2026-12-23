@@ -94,8 +94,9 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
                 let mut px_size = (*size as f32) * s;
                 match ink {
                     Ink::Caption => px_size = px_size.clamp(10.5, 20.0),
-                    _ if px_size < 9.0 => continue,
-                    _ => px_size = px_size.min(14.0),
+                    // Wall lengths stay readable until the plan is zoomed far out (below 1:125).
+                    Ink::Dimension if s < 0.03 => continue,
+                    _ => px_size = px_size.clamp(10.5, 13.0),
                 }
                 let p = px(*at);
                 if !clip.contains(p) {

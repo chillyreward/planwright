@@ -61,23 +61,21 @@ fn commit<T: PartialEq + ToString>(
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if resp.has_focus() {
-        if escape {
-            ui.data_mut(|d| d.remove::<String>(id));
-            resp.surrender_focus();
-            return None;
-        }
         ui.data_mut(|d| d.insert_temp(id, buf.clone()));
         return None;
     }
     let edited: Option<String> = ui.data(|d| d.get_temp(id));
     ui.data_mut(|d| d.remove::<String>(id));
+    // Escape puts the old value back; Enter or clicking elsewhere keeps the new one.
+    if escape {
+        return None;
+    }
     if (resp.lost_focus() || enter)
         && let Some(v) = edited.as_deref().and_then(&parse)
         && v != current
     {
         return Some(v);
     }
-    let _ = buf;
     None
 }
 
