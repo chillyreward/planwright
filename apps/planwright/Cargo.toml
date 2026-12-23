@@ -10,6 +10,7 @@ publish.workspace = true
 pw-ui = { workspace = true }
 eframe = { workspace = true }
 env_logger = { workspace = true }
+rfd = "0.18"
 
 [lints]
 workspace = true

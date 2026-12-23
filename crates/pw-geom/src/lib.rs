@@ -255,6 +255,63 @@ pub fn interior_point(poly: &[Vec2]) -> Vec2 {
     best.map_or(c, |w| Vec2::new((w[0] + w[1]) / 2.0, c.y))
 }
 
+/// Splits a simple polygon (either winding) into triangles by ear clipping. Returns index triples
+/// into `poly`. Concave rooms (L-shapes, stub walls) fill correctly; O(n²), fine for room outlines.
+pub fn triangulate(poly: &[Vec2]) -> Vec<[usize; 3]> {
+    let n = poly.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let ccw = signed_area(poly) > 0.0;
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(n - 2);
+    let convex = |a: Vec2, b: Vec2, c: Vec2| {
+        let z = cross(b - a, c - b);
+        if ccw { z > 1e-9 } else { z < -1e-9 }
+    };
+    let inside = |p: Vec2, a: Vec2, b: Vec2, c: Vec2| {
+        let (d1, d2, d3) = (cross(b - a, p - a), cross(c - b, p - b), cross(a - c, p - c));
+        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+        !(neg && pos)
+    };
+    let mut guard = 0;
+    while idx.len() > 3 && guard < n * n {
+        guard += 1;
+        let m = idx.len();
+        let mut cut = None;
+        for i in 0..m {
+            let (ia, ib, ic) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+            let (a, b, c) = (poly[ia], poly[ib], poly[ic]);
+            if !convex(a, b, c) {
+                continue;
+            }
+            let blocked = idx
+                .iter()
+                .filter(|&&j| j != ia && j != ib && j != ic)
+                .any(|&j| poly[j] != a && poly[j] != b && poly[j] != c && inside(poly[j], a, b, c));
+            if !blocked {
+                cut = Some(i);
+                out.push([ia, ib, ic]);
+                break;
+            }
+        }
+        match cut {
+            Some(i) => {
+                idx.remove(i);
+            }
+            // Degenerate input (collinear runs, touching edges): drop a vertex and carry on.
+            None => {
+                idx.remove(0);
+            }
+        }
+    }
+    if idx.len() == 3 {
+        out.push([idx[0], idx[1], idx[2]]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +351,25 @@ mod tests {
         assert!((signed_area(&sq).abs() - 16.0).abs() < 1e-9);
         let c = centroid(&sq);
         assert!((c.x - 2.0).abs() < 1e-9 && (c.y - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_l_shape_fills_with_the_right_area() {
+        let l = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(10.0, 1.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(1.0, 10.0),
+            Vec2::new(0.0, 10.0),
+        ];
+        let tris = triangulate(&l);
+        assert_eq!(tris.len(), 4);
+        let area: f64 = tris
+            .iter()
+            .map(|t| signed_area(&[l[t[0]], l[t[1]], l[t[2]]]).abs())
+            .sum();
+        assert!((area - 19.0).abs() < 1e-9, "{area}");
     }
 
     #[test]

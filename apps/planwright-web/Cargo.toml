@@ -11,7 +11,8 @@ pw-ui = { workspace = true }
 eframe = { workspace = true }
 log = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true }
+web-sys = { workspace = true, features = ["Blob", "BlobPropertyBag", "File", "FileList", "HtmlInputElement", "HtmlAnchorElement", "Url", "Event"] }
+js-sys = "0.3"
 # WebGPU where the browser has it, WebGL2 everywhere else.
 wgpu = { version = "30", features = ["webgl"] }
 

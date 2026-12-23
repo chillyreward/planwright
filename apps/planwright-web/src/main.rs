@@ -1,6 +1,117 @@
 //! Planwright in the browser. Built with `trunk build` (see Trunk.toml); the same UI as the desktop app.
 
 #[cfg(target_arch = "wasm32")]
+mod files {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use eframe::wasm_bindgen::JsCast as _;
+    use eframe::wasm_bindgen::JsValue;
+    use eframe::wasm_bindgen::closure::Closure;
+    use pw_ui::{Host, Opened};
+
+    type Inbox = Rc<RefCell<Option<Result<Opened, String>>>>;
+
+    /// Opening uses the browser's file picker; saving and exporting download a file.
+    pub struct WebFiles {
+        inbox: Inbox,
+        ctx: eframe::egui::Context,
+    }
+
+    impl WebFiles {
+        pub fn new(ctx: eframe::egui::Context) -> Self {
+            Self {
+                inbox: Rc::new(RefCell::new(None)),
+                ctx,
+            }
+        }
+    }
+
+    fn js_err(e: JsValue) -> String {
+        e.as_string().unwrap_or_else(|| format!("{e:?}"))
+    }
+
+    impl Host for WebFiles {
+        fn has_paths(&self) -> bool {
+            false
+        }
+
+        fn choose_open(&mut self) {
+            let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                return;
+            };
+            let Some(input) = doc
+                .create_element("input")
+                .ok()
+                .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+            else {
+                return;
+            };
+            input.set_type("file");
+            input.set_accept(".planwright,.json,application/json");
+            let picker = input.clone();
+            let inbox = self.inbox.clone();
+            let ctx = self.ctx.clone();
+            let on_change = Closure::once(move |_: web_sys::Event| {
+                let Some(file) = picker.files().and_then(|f| f.get(0)) else {
+                    return;
+                };
+                let name = file.name();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let read = wasm_bindgen_futures::JsFuture::from(file.text()).await;
+                    let result = match read {
+                        Ok(v) => v
+                            .as_string()
+                            .map(|text| Opened {
+                                name: name.clone(),
+                                path: None,
+                                text,
+                            })
+                            .ok_or_else(|| format!("{name} is not a text file")),
+                        Err(e) => Err(format!("Could not read {name}: {}", js_err(e))),
+                    };
+                    *inbox.borrow_mut() = Some(result);
+                    ctx.request_repaint();
+                });
+            });
+            input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+            on_change.forget();
+            input.click();
+        }
+
+        fn choose_save_path(&mut self, _: &str, _: &str, _: &str) -> Option<String> {
+            None
+        }
+
+        fn deliver(&mut self, name: &str, mime: &str, text: &str) -> Result<(), String> {
+            let doc = web_sys::window()
+                .and_then(|w| w.document())
+                .ok_or("no document")?;
+            let parts = js_sys::Array::new();
+            parts.push(&JsValue::from_str(text));
+            let opts = web_sys::BlobPropertyBag::new();
+            opts.set_type(mime);
+            let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).map_err(js_err)?;
+            let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_err)?;
+            let a = doc
+                .create_element("a")
+                .map_err(js_err)?
+                .dyn_into::<web_sys::HtmlAnchorElement>()
+                .map_err(|_| "could not create a download link".to_owned())?;
+            a.set_href(&url);
+            a.set_download(name);
+            a.click();
+            web_sys::Url::revoke_object_url(&url).map_err(js_err)?;
+            Ok(())
+        }
+
+        fn poll_opened(&mut self) -> Option<Result<Opened, String>> {
+            self.inbox.borrow_mut().take()
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn main() {
     use eframe::wasm_bindgen::JsCast as _;
 
@@ -22,7 +133,10 @@ fn main() {
             .start(
                 canvas,
                 options,
-                Box::new(|cc| Ok(Box::new(pw_ui::PlanwrightApp::new(cc)))),
+                Box::new(|cc| {
+                    let files = files::WebFiles::new(cc.egui_ctx.clone());
+                    Ok(Box::new(pw_ui::PlanwrightApp::new(cc, Box::new(files))))
+                }),
             )
             .await;
         if let Some(loading) = document.get_element_by_id("loading") {
