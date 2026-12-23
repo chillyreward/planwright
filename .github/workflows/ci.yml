@@ -25,6 +25,14 @@ jobs:
         with: { components: "rustfmt, clippy" }
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask ci
+      - name: build the example flat headless
+        run: cargo run -q -p planwright-cli -- run --script examples/two-bedroom-flat.json --save target/two-bedroom-flat.planwright --export target/two-bedroom-flat.svg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: example-plan
+          path: |
+            target/two-bedroom-flat.svg
+            target/two-bedroom-flat.planwright
 
   web:
     name: web build (WebAssembly)

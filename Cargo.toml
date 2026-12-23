@@ -13,6 +13,8 @@ publish = false
 [workspace.dependencies]
 pw-geom = { path = "crates/pw-geom" }
 pw-doc = { path = "crates/pw-doc" }
+pw-topology = { path = "crates/pw-topology" }
+pw-drawings = { path = "crates/pw-drawings" }
 pw-engine = { path = "crates/pw-engine" }
 pw-ui = { path = "crates/pw-ui" }
 serde = { version = "1", features = ["derive"] }
