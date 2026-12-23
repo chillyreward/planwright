@@ -12,6 +12,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: write
+
 jobs:
   check:
     name: fmt, clippy, tests, layers
@@ -38,6 +41,18 @@ jobs:
       - run: ls -la apps/planwright-web/dist
       - uses: actions/upload-artifact@v4
         with: { name: planwright-web, path: apps/planwright-web/dist }
+      # The built site also goes to the `web-dist` branch (one commit, replaced each time), so it can
+      # be served and screenshot-tested anywhere with plain git access.
+      - name: Publish to web-dist branch
+        if: github.event_name == 'push'
+        run: |
+          cd apps/planwright-web/dist
+          git init -q -b web-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "Built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}" > BUILD.txt
+          git add -A && git commit -qm "Web build of ${GITHUB_SHA::7} (${GITHUB_REF_NAME})"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" web-dist
 
   windows:
     name: Windows app
