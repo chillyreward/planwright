@@ -17,6 +17,12 @@ pub struct Tokens {
     pub chrome: Color32,
     pub chrome_raised: Color32,
     pub border: Color32,
+    /// Room floors on the plan.
+    pub floor: Color32,
+    /// Door swings and dimension text.
+    pub plan_muted: Color32,
+    /// Background of the small labels that follow the pointer.
+    pub chip: Color32,
 }
 
 pub const TOKENS: Tokens = Tokens {
@@ -29,7 +35,15 @@ pub const TOKENS: Tokens = Tokens {
     chrome: Color32::from_rgb(0xEE, 0xEC, 0xE7),
     chrome_raised: Color32::from_rgb(0xFF, 0xFF, 0xFF),
     border: Color32::from_rgb(0xD6, 0xD2, 0xC8),
+    floor: Color32::from_rgb(0xEF, 0xEB, 0xE2),
+    plan_muted: Color32::from_rgb(0x5F, 0x63, 0x68),
+    chip: Color32::from_rgb(0xFF, 0xFF, 0xFF),
 };
+
+/// Wall fill when a wall is hovered (graphite lifted towards the accent).
+pub fn hover_tint() -> Color32 {
+    Color32::from_rgb(0x6B, 0x4A, 0x37)
+}
 
 /// The family used for every number and dimension.
 pub fn numbers() -> FontFamily {
@@ -88,7 +102,7 @@ pub fn install(ctx: &egui::Context) {
     v.extreme_bg_color = t.chrome_raised;
     v.faint_bg_color = t.chrome;
     v.override_text_color = Some(t.ink);
-    v.selection.bg_fill = t.accent.gamma_multiply(0.25);
+    v.selection.bg_fill = Color32::from_rgb(0xF6, 0xDF, 0xD2);
     v.selection.stroke = Stroke::new(1.0, t.accent);
     v.hyperlink_color = t.accent;
     v.window_stroke = Stroke::new(1.0, t.border);

@@ -1,5 +1,5 @@
-//! The plan canvas: a view onto plan space (millimetres, +y down) with pan, zoom and the grid.
-//! Stage 2 adds walls, openings, snapping and tools on top of this view.
+//! The plan canvas: a view onto plan space (millimetres, +y down) with pan, zoom and the grid. The
+//! editor draws the plan and its tools on top of the frame this returns.
 
 use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use pw_geom::{PointMm, Vec2 as V2, round_mm};
@@ -31,7 +31,11 @@ impl Default for PlanView {
     }
 }
 
-pub struct CanvasOutput {
+pub struct CanvasFrame {
+    pub rect: Rect,
+    pub response: egui::Response,
+    /// True while the view itself is being dragged (tools ignore that drag).
+    pub panning: bool,
     /// The plan point under the pointer, rounded to whole millimetres.
     pub hover: Option<PointMm>,
 }
@@ -44,18 +48,39 @@ impl PlanView {
     /// Frames the default empty extent in the given canvas size.
     pub fn fit(&mut self, size: Vec2) {
         let (w, h) = EMPTY_EXTENT_MM;
-        let margin = 48.0;
+        self.fit_bounds(size, V2::new(0.0, 0.0), V2::new(w as f64, h as f64));
+    }
+
+    /// Frames the plan box `lo..hi` (mm) in the given canvas size, with a margin.
+    pub fn fit_bounds(&mut self, size: Vec2, lo: V2, hi: V2) {
+        let (w, h) = (
+            ((hi.x - lo.x) as f32).max(1000.0),
+            ((hi.y - lo.y) as f32).max(1000.0),
+        );
+        let margin = 56.0;
         self.scale = ((size.x - 2.0 * margin) / w)
             .min((size.y - 2.0 * margin) / h)
             .clamp(MIN_SCALE, MAX_SCALE);
-        self.origin = Vec2::new((size.x - w * self.scale) / 2.0, (size.y - h * self.scale) / 2.0);
+        let c = V2::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0);
+        self.origin = size / 2.0 - Vec2::new(c.x as f32, c.y as f32) * self.scale;
+        self.fitted = true;
     }
 
-    fn to_screen(&self, rect: Rect, p: V2) -> Pos2 {
+    /// Asks for a fit on the next frame (when the canvas size is known).
+    pub fn request_fit(&mut self) {
+        self.fitted = false;
+    }
+
+    pub fn to_screen(&self, rect: Rect, p: V2) -> Pos2 {
         rect.min + self.origin + Vec2::new(p.x as f32, p.y as f32) * self.scale
     }
 
-    fn to_plan(&self, rect: Rect, s: Pos2) -> V2 {
+    /// Screen pixels to millimetres, for snapping tolerances.
+    pub fn px_to_mm(&self, px: f32) -> f64 {
+        (px / self.scale) as f64
+    }
+
+    pub fn to_plan(&self, rect: Rect, s: Pos2) -> V2 {
         let local = (s - rect.min - self.origin) / self.scale;
         V2::new(local.x as f64, local.y as f64)
     }
@@ -67,11 +92,15 @@ impl PlanView {
         self.origin += anchor - after;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, grid_mm: i64) -> CanvasOutput {
+    /// Lays out the canvas, handles pan and zoom, and paints paper, grid, origin and scale bar.
+    /// `fit_to` is the plan's bounds, used when a fit was requested.
+    pub fn frame(&mut self, ui: &mut Ui, grid_mm: i64, fit_to: Option<(V2, V2)>) -> CanvasFrame {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if !self.fitted && rect.width() > 10.0 {
-            self.fit(rect.size());
-            self.fitted = true;
+            match fit_to {
+                Some((lo, hi)) => self.fit_bounds(rect.size(), lo, hi),
+                None => self.fit(rect.size()),
+            }
         }
 
         // Pan: drag with the middle or right button, or with the primary button while Space is held.
@@ -99,22 +128,25 @@ impl PlanView {
             }
         }
         if response.double_clicked_by(egui::PointerButton::Middle) {
-            self.fit(rect.size());
+            self.fitted = false;
+            ui.ctx().request_repaint();
         }
 
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, TOKENS.paper);
         self.draw_grid(&painter, rect, grid_mm.max(1));
         self.draw_origin(&painter, rect);
-        self.draw_scale_bar(&painter, rect);
 
         let hover = response
             .hover_pos()
             .map(|p| self.to_plan(rect, p))
             .map(|p| PointMm::new(round_mm(p.x), round_mm(p.y)));
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Floor plan canvas, empty"));
-        CanvasOutput { hover }
+        CanvasFrame {
+            rect,
+            response,
+            panning,
+            hover,
+        }
     }
 
     fn draw_grid(&self, painter: &egui::Painter, rect: Rect, grid_mm: i64) {
@@ -188,7 +220,7 @@ impl PlanView {
     }
 
     /// A scale bar in the bottom-left corner with a round length (100 mm, 500 mm, 1 m, 5 m …).
-    fn draw_scale_bar(&self, painter: &egui::Painter, rect: Rect) {
+    pub fn draw_scale_bar(&self, painter: &egui::Painter, rect: Rect) {
         let candidates = [
             10_i64, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000,
         ];

@@ -13,6 +13,7 @@ mod cmds;
 mod params;
 mod registry;
 pub mod snap;
+pub use cmds::opening_defaults;
 pub use registry::{COMMANDS, CommandSpec};
 
 /// One open design with its undo history.
