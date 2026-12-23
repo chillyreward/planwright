@@ -28,7 +28,7 @@ pub fn mm_field(
         range.start(),
         range.end()
     ));
-    let result = commit(ui, &resp, id, &mut buf, value, |t| {
+    let result = commit(ui, &resp, id, &buf, value, |t| {
         let v = parse_mm(t)?;
         range.contains(&v).then_some(v)
     });
@@ -45,7 +45,7 @@ pub fn text_field(ui: &mut Ui, id: Id, value: &str, width: f32, hint: &str) -> O
             .desired_width(width)
             .hint_text(hint),
     );
-    commit(ui, &resp, id, &mut buf, value.to_owned(), |t| {
+    commit(ui, &resp, id, &buf, value.to_owned(), |t| {
         Some(t.trim().to_owned())
     })
 }
@@ -54,14 +54,14 @@ fn commit<T: PartialEq + ToString>(
     ui: &mut Ui,
     resp: &Response,
     id: Id,
-    buf: &mut String,
+    buf: &str,
     current: T,
     parse: impl Fn(&str) -> Option<T>,
 ) -> Option<T> {
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if resp.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        ui.data_mut(|d| d.insert_temp(id, buf.to_owned()));
         return None;
     }
     let edited: Option<String> = ui.data(|d| d.get_temp(id));
