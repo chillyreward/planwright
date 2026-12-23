@@ -29,9 +29,11 @@ fn main() {
             match started {
                 Ok(()) => loading.remove(),
                 Err(e) => {
-                    loading.set_text_content(Some(
-                        "Planwright could not start in this browser. Try an up-to-date Chrome, Edge or Firefox.",
-                    ));
+                    let detail = e.as_string().unwrap_or_else(|| format!("{e:?}"));
+                    loading.set_text_content(Some(&format!(
+                        "Planwright could not start in this browser. Try an up-to-date Chrome, Edge or Firefox \
+                         with hardware acceleration on. ({detail})"
+                    )));
                     log::error!("failed to start: {e:?}");
                 }
             }
