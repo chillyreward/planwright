@@ -1,0 +1,13 @@
+[package]
+name = "pw-geom"
+description = "L0: plan geometry in integer millimetres"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+
+[lints]
+workspace = true

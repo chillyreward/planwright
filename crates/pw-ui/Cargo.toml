@@ -1,0 +1,19 @@
+[package]
+name = "pw-ui"
+description = "L5: the egui front end shared by the desktop and web apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pw-geom = { workspace = true }
+pw-doc = { workspace = true }
+pw-engine = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+[lints]
+workspace = true

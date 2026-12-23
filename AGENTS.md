@@ -1,182 +1,95 @@
-# PROJECT CONTEXT — Interior Design 3D Tool (codename: Planwright)
+# Planwright: rules for anyone (human or agent) working in this repository
 
-> This file lives at the repo root as `AGENTS.md` (keep a copy at `docs/PROJECT_CONTEXT.md`).
-> Every phase prompt assumes you have read this file first. If a phase prompt and this file conflict, the phase prompt wins for that phase only — then update this file.
-> "Planwright" is a placeholder product name. Keep it in one constant (`src/lib/brand.ts`) so it can be renamed in one place.
-
----
+Read this file in full before any task. The build plan is [`docs/RUST-PLAN.md`](docs/RUST-PLAN.md); each stage has its own checkpoint. Do not build ahead of the current stage. "Planwright" is a placeholder name: it lives in one constant, `pw_ui::PRODUCT_NAME`.
 
 ## 1. Product
 
-A browser-based design tool for **interior designers**. A designer:
+A design tool for **interior designers**, running in the browser (WebAssembly) and as a desktop app from one Rust codebase. A designer draws a floor plan in a precise 2D editor, walks through it in 3D, places parametric cabinets and furniture, and exports plans, elevations, electrical layouts, a cut list, a BOM and a quote. AI features come in stage 7. Reference products, for behaviour only: OPPEIN's design software, Coohom, 2020 Design. **Never copy their code, assets or wording.** Precision beats convenience: every value can be typed as an exact number.
 
-1. Draws a floor plan (walls, doors, windows) in a precise 2D editor.
-2. Sees it as a 3D model and walks through it.
-3. Places cabinets and furniture whose sizes can be changed (parametric).
-4. Exports professional outputs: floor plans, elevations, electrical layouts, renders, quotes and a cut list / bill of materials (BOM).
-5. Uses AI to generate layouts from text, produce photoreal renders, import floor plans, and suggest electrical layouts.
+## 2. Stack
 
-Reference products: OPPEIN's design software, Coohom, 2020 Design. Target users are professionals, so **precision (millimetres) beats convenience**: every value must be enterable as an exact number.
+- **Rust** (stable, edition 2024) for the whole product. **Python** only for the stage 7 AI service, through the Rust core's Python bindings. No C++ unless the plan is changed first.
+- UI: **egui / eframe** with the **wgpu** renderer. Web: the same app compiled to `wasm32-unknown-unknown` with **Trunk** (WebGPU where available, WebGL2 otherwise).
+- Serialization: `serde` + `serde_json`. Pin crate majors in the root `Cargo.toml`; upgrade a major only in its own change.
 
-## 2. Phase roadmap (do not build ahead of the current phase)
+## 3. Crates and layers
 
-| Phase | Scope |
-|---|---|
-| 1A | Scaffold, auth, projects/designs CRUD, design document schema, pure geometry library + tests |
-| 1B | 2D floor-plan editor (walls, doors, windows, dimensions, rooms, undo/redo, autosave) |
-| 2 | 3D view generated from the design document (React Three Fiber) |
-| 3 | Catalogue + parametric cabinets/furniture, materials |
-| 4 | 2D drawings (plan, elevations, electrical layer), PDF + DXF export |
-| 5 | Cut list / BOM / quote |
-| 6 | AI services (Python FastAPI): text-to-layout, renders, floor-plan import, electrical suggestions |
+| Layer | Crate | Job |
+|---|---|---|
+| 0 | `pw-geom` | Integer-mm points, f64 maths, polygons |
+| 1 | `pw-doc` | The design document, file format, invariants, migrations |
+| 2 | `pw-topology`, `pw-mesh`, `pw-parametric` | Wall graph and rooms; 3D meshes; cabinets → parts |
+| 3 | `pw-drawings`, `pw-cutlist` | Drawings and exports; nesting, BOM, quote |
+| 4 | `pw-engine` | `Session`, the command registry, undo, selection, snapping |
+| 5 | `pw-ui`, `pw-mcp`, `pw-py` | egui front end; MCP server; Python bindings |
+| 6 | `planwright`, `planwright-web`, `planwright-cli` | Desktop app, web build, CLI |
 
-## 3. Stack (pinned — do not upgrade majors without being told)
+`cargo xtask layers` enforces: a crate depends only on lower layers, and **nothing below layer 5 depends on egui, eframe, wgpu, winit or rfd**. A new crate is added to `LAYERS` in `xtask/src/main.rs` in the same change.
 
-- **Next.js 14.2.x, App Router** (NOT 15). React 18. TypeScript `strict: true`.
-  - In Next 14, route `params` and `searchParams` are **plain objects, not Promises**. Do not `await params`.
-  - Use `useFormState` / `useFormStatus` from `react-dom` (React 18). **Do not use `useActionState`** (React 19 only).
-- **Tailwind CSS 3.4.x** (NOT v4).
-- **shadcn/ui** initialised with the CLI version compatible with Tailwind v3: `npx shadcn@2.3.0 init`. Do not run `shadcn@latest` (it targets Tailwind v4).
-- **Supabase**: Postgres + Auth + Storage, via `@supabase/ssr` and `@supabase/supabase-js`.
-- **Zustand 4** + `immer` for editor state. **Zod** for all schema validation (client and server).
-- **Vitest** for unit tests. **nanoid** for IDs.
-- Hosting: Vercel. Later phases add `three`, `@react-three/fiber`, `@react-three/drei` and a separate Python FastAPI service — **not in Phase 1**.
+## 4. Rules
 
-## 4. Repository conventions
+1. **Everything is a command.** Every action is a `CommandSpec` in `pw-engine` (stable id `group.verb`, label, params doc, `mutates`, JSON `run`). Panels, shortcuts, the CLI, MCP, scripts and AI call `Session::execute`. A UI panel never edits the document directly.
+2. **A failed command changes nothing.** `Session::execute` restores the document on error; a successful mutating command is exactly one undo step.
+3. **Never panic in shipped code.** `unwrap`, `expect`, `panic!`, `todo!` are denied outside tests; `unsafe` is forbidden. Bad input (a corrupt file, a wrong AI command) returns an error the user can read.
+4. **Colours, sizes and fonts come from `pw_ui::theme`.** No colour literals in panels.
+5. **Never present unfinished behaviour as working.** Disabled controls say which stage brings them.
+6. **Casing:** file and folder names are lowercase snake_case (Rust) or kebab-case (crates); module paths must match on-disk casing exactly. The developer syncs through OneDrive on Windows, which once caused a path-casing bug.
+7. **Accessibility:** text contrast ≥ 4.5:1, controls ≥ 3:1, every control reachable and usable by keyboard, every drawn surface named for screen readers (egui's AccessKit).
+8. **Tests check behaviour** ("the point under the pointer stays put while zooming", "a refused change leaves the design untouched"), not constants. A bug fix adds a test that fails without it.
+9. **No secrets** in code, logs or fixtures. New dependencies need a permissive licence (MIT, Apache-2.0, BSD, Zlib, OFL for fonts); note anything else before adding it.
 
-- **All folder and file names are lowercase kebab-case** (`floor-plan-canvas.tsx`, not `FloorPlanCanvas.tsx`). React component *identifiers* are PascalCase; file names are not.
-- **Import paths must match on-disk casing exactly.** The developer syncs through OneDrive on Windows, which previously caused a webpack path-casing bug. Windows will not catch a casing mismatch; Vercel's Linux build will. Never create two paths that differ only by case.
-- Path alias `@/*` → `src/*`.
-- Server-only modules start with `import 'server-only'`.
-- Every server action file starts with `'use server'` on line 1 and exports only async functions.
-- Client components have `'use client'` on line 1. Keep them as low in the tree as possible; pages and layouts stay Server Components unless there is a concrete reason.
-- No `any`. No default exports except where Next.js requires them (`page.tsx`, `layout.tsx`, `route.ts`, etc.).
-- Domain logic (geometry, topology, schema) lives in `src/lib/design/` and must be **pure TypeScript with no React, DOM or Supabase imports**, so it is testable and reusable in Phase 2 (3D) and Phase 6 (AI).
+## 5. Units and coordinate system (never deviate)
 
-## 5. Folder structure (target)
+- **All stored lengths are integer millimetres** (`pw_geom::Mm = i64`). Maths runs in `f64`; round to whole millimetres only when a change is committed, not during a live drag.
+- **Plan space:** origin (0, 0), **+x right, +y down** (like SVG). Never flip y in stored data.
+- **3D mapping:** world X = x / 1000, world Z = y / 1000, world Y (up) = height / 1000. 1 unit = 1 metre.
+- Areas display in m² to 2 decimals; lengths in mm by default, with thin-space thousands (`12 450 mm`).
+- Wall sides: for wall `a → b` with direction `d`, the normal is `n = (−d.y, d.x)`; sides are `positive` (+n) and `negative`. Never "left/right".
 
-```
-src/
-  app/
-    (auth)/login/page.tsx
-    (auth)/signup/page.tsx
-    auth/callback/route.ts
-    (app)/layout.tsx                    # app shell (sidebar/topbar)
-    (app)/dashboard/page.tsx            # projects list
-    (app)/projects/[projectId]/page.tsx # designs in a project
-    (editor)/layout.tsx                 # full-screen, no app shell
-    (editor)/designs/[designId]/page.tsx
-    layout.tsx
-    page.tsx                            # redirect: authed -> /dashboard, else /login
-    globals.css
-  components/ui/                        # shadcn generated
-  components/app/                       # shared app components
-  features/
-    projects/actions.ts, components/
-    designs/actions.ts, components/
-    editor/                             # Phase 1B
-  lib/
-    brand.ts
-    supabase/server.ts, client.ts, middleware.ts
-    design/
-      schema.ts        # Zod schema + inferred types (THE contract)
-      defaults.ts      # default dimensions, empty document factory
-      ids.ts           # prefixed id generators
-      geometry/        # vec, segment, polygon, miter math
-      topology/        # add/split/merge walls, room detection, invariants
-  types/database.ts    # generated Supabase types
-middleware.ts
-supabase/migrations/
+## 6. The design document (single source of truth)
+
+One design is one JSON document (`.planwright` file, `pw_doc::DesignDocument`). Plan, 3D, drawings, cut lists and quotes are all **derived**; never store derived data (wall polygons, room polygons, areas).
+
+```text
+DesignDocument { schemaVersion: 1, units: "mm",
+  meta { gridSize 100, defaultWallThickness 200, defaultWallHeight 2700 },
+  vertices: { id → Vertex { id, x, y } },
+  walls:    { id → Wall { id, a, b, thickness 50..600, height 1000..6000 } },
+  openings: { id → Opening { id, wallId, kind door|window, offset (a → centre), width, height,
+                             sillHeight, hinge a|b, swing positive|negative } },
+  items: [] (stage 4), electrical: [] (stage 5) }
 ```
 
-## 6. Units and coordinate system (critical — never deviate)
+IDs: `v_`, `w_`, `o_` + 10 random characters. Maps are ordered (`BTreeMap`) so files diff cleanly. Any schema change bumps `SCHEMA_VERSION` and adds a migration; a document from a newer build is refused, never half-read.
 
-- **All stored lengths are integer millimetres.** Round to the nearest integer mm at the moment a change is committed to the document (not during a live drag preview).
-- **Plan space:** origin at (0,0), **+x to the right, +y downward** (matches SVG). This is deliberate; never flip the y axis in the stored data.
-- **Phase 2 mapping to 3D (for reference):** world X = x / 1000, world Z = y / 1000, world Y (up) = height / 1000. 1 Three.js unit = 1 metre.
-- Areas are displayed in m² to 2 decimals; lengths are displayed in mm by default.
-- Avoid "left/right" when describing sides of a wall: with y pointing down, visual left and right are mirrored compared with maths convention. For wall `a → b` with direction `d = (b − a) / |b − a|`, define the **normal `n = (−d.y, d.x)`**. Refer to sides as `'positive'` (the `+n` side) and `'negative'`.
+### Invariants (checked after every command from stage 1)
 
-## 7. The design document (single source of truth)
-
-One design = one JSON document stored in `designs.document` (jsonb). The 2D plan, the 3D model, drawings, cut lists and quotes are all **derived** from it. Never store derived data (wall polygons, room polygons, areas) in it.
-
-```ts
-// src/lib/design/schema.ts — schemaVersion 1
-type DesignDocument = {
-  schemaVersion: 1;
-  units: 'mm';
-  meta: {
-    gridSize: number;               // mm, default 100
-    defaultWallThickness: number;   // mm, default 200
-    defaultWallHeight: number;      // mm, default 2700
-  };
-  vertices: Record<VertexId, Vertex>;   // wall endpoints / junctions
-  walls: Record<WallId, Wall>;
-  openings: Record<OpeningId, Opening>;
-  items: [];        // reserved for Phase 3 — must stay an empty array in Phase 1
-  electrical: [];   // reserved for Phase 4 — must stay an empty array in Phase 1
-};
-
-type Vertex = { id: VertexId; x: number; y: number };            // integer mm
-type Wall = {
-  id: WallId;
-  a: VertexId;            // start vertex
-  b: VertexId;            // end vertex
-  thickness: number;      // mm, 50..600, centred on the a–b centreline
-  height: number;         // mm, 1000..6000
-};
-type Opening = {
-  id: OpeningId;
-  wallId: WallId;
-  kind: 'door' | 'window';
-  offset: number;         // mm from vertex a to the opening's CENTRE, along the wall
-  width: number;          // mm
-  height: number;         // mm
-  sillHeight: number;     // mm from floor; always 0 for doors
-  hinge: 'a' | 'b';       // doors: which end the hinge is on. windows: ignored, store 'a'
-  swing: 'positive' | 'negative'; // doors: side the leaf opens into. windows: ignored, store 'positive'
-};
-```
-
-ID formats: `v_` + nanoid(10), `w_` + nanoid(10), `o_` + nanoid(10). Branded TypeScript types (`VertexId`, `WallId`, `OpeningId`).
-
-**Schema evolution:** any change bumps `schemaVersion` and adds a pure migration function `migrateVn_to_Vn+1` in `src/lib/design/migrations.ts`. Documents are always migrated on load.
-
-### Invariants (enforced by `assertDocumentInvariants(doc)` in `src/lib/design/topology/invariants.ts`)
-
-1. Every wall's `a` and `b` exist in `vertices`, and `a !== b`.
+1. Every wall's `a` and `b` exist, and `a ≠ b`.
 2. Wall length ≥ 100 mm.
-3. No two walls connect the same unordered vertex pair.
-4. No vertex is unreferenced (orphaned vertices are deleted).
-5. Every opening's `wallId` exists. Opening fits: `offset − width/2 ≥ 50` and `offset + width/2 ≤ length − 50`.
-6. Openings on the same wall do not overlap (touching edges are allowed).
-7. `sillHeight + height ≤ wall.height`. Doors have `sillHeight === 0`.
-8. Walls never cross mid-span: any crossing is split into a shared vertex (a junction).
+3. No two walls join the same unordered vertex pair.
+4. No orphaned vertices.
+5. Every opening's wall exists, and it fits: `offset − width/2 ≥ 50` and `offset + width/2 ≤ length − 50`.
+6. Openings on one wall do not overlap (touching is allowed).
+7. `sillHeight + height ≤ wall.height`; doors have `sillHeight = 0`.
+8. Walls never cross mid-span: a crossing becomes a shared vertex.
 9. All coordinates and lengths are integers.
 
-## 8. Database (Supabase)
+## 7. Visual identity
 
-- `profiles` (id = auth user id, full_name)
-- `projects` (a client job: name, client_name, site_address; owned by a user)
-- `designs` (belongs to a project; `document jsonb`, `version int` used for optimistic concurrency)
-- Row Level Security on every table: a user can only access rows where `owner_id = auth.uid()`. Teams and sharing come in a later phase — do not build them now, but keep `owner_id` on every table so it can be extended.
-- All schema changes go through SQL migration files in `supabase/migrations/`. Never change the schema only through the dashboard.
+For professional designers: the precision of Linear and the calm of a drafting table, not a generic SaaS look. Tokens in `pw_ui::theme::TOKENS`:
 
-## 9. Visual identity
+- Paper `#F7F5F0`; grid minor `#E4E0D6`, major `#D3CEC1` (every metre, coarser when zoomed out).
+- Walls and ink: graphite `#2B2F33`. Selection and the single accent: signal orange (`#C44608` for text and strokes that need 4.5:1; never as a large fill).
+- Chrome: quiet warm greys, 1 px borders, 4 px radius, compact density.
+- Type: **IBM Plex Sans** for UI, **IBM Plex Mono** for every number and dimension (OFL, bundled in `crates/pw-ui/assets/fonts`).
 
-The audience is professional designers. Aim for the precision of Linear and the calm of a drafting table — **not** a generic SaaS look (no purple gradients, no oversized rounded card grids).
+## 8. Definition of done (every change)
 
-- Canvas: warm paper white `#F7F5F0`, hairline grid `#E4E0D6` (minor) / `#D3CEC1` (major, every 1 m).
-- Walls: graphite `#2B2F33` fill. Selection: signal orange `#E8590C`. Hover: `#E8590C` at 40% opacity.
-- UI chrome: neutral greys, 1px borders, 6px radius maximum, compact density.
-- Type: **IBM Plex Sans** (UI) and **IBM Plex Mono** (all numbers and dimensions), via `next/font/google`.
-- All colours as CSS variables in `globals.css`, mapped into the Tailwind theme. No hard-coded hex values in components.
-- Accessibility: text contrast ≥ 4.5:1; every icon-only button has an `aria-label` and a tooltip that includes its keyboard shortcut; every input has a visible label; visible focus rings on all interactive elements.
+- `cargo xtask ci` passes (fmt, clippy with `-D warnings`, all tests, layers).
+- `cargo xtask wasm` or the CI web job builds the browser version.
+- Visual changes: screenshots of the desktop and web build checked against §7.
+- Each stage ends with `docs/stage-N-report.md`: what was built, how the checkpoint was verified, known gaps.
 
-## 10. Definition of done (every phase)
+## 9. Commands to know
 
-- `npm run typecheck`, `npm run lint`, `npm test` and `npm run build` all pass with zero errors.
-- No `console.log` left in committed code (use a `debug` helper or remove it).
-- New pure logic has unit tests.
-- Finish each phase with a short `docs/phase-XX-report.md`: what was built, files created, known limitations, and anything that deviated from the prompt.
+`cargo run -p planwright` (desktop) · `cd apps/planwright-web && trunk serve` (web, http://127.0.0.1:8080) · `cargo xtask ci` · `cargo xtask layers` · `cargo xtask wasm`
