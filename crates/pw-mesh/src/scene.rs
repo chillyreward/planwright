@@ -71,7 +71,7 @@ impl Mesh {
 
     /// The corners of every triangle.
     pub fn triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        self.indices.chunks_exact(3).filter_map(|t| {
+        self.indices.as_chunks::<3>().0.iter().filter_map(|t| {
             let p = |i: u32| self.positions.get(i as usize).copied();
             Some([p(t[0])?, p(t[1])?, p(t[2])?])
         })

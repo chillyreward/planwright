@@ -55,7 +55,7 @@ pub fn render(scene: &Scene, camera: &Camera, width: u32, height: u32, supersamp
                 continue;
             }
             let Some(mesh) = scene.mesh(m) else { continue };
-            for (tri, n) in mesh.triangles().zip(mesh.normals.chunks_exact(3)) {
+            for (tri, n) in mesh.triangles().zip(mesh.normals.as_chunks::<3>().0) {
                 let centroid = (tri[0] + tri[1] + tri[2]) / 3.0;
                 let (rgb, alpha) = shade(m, n[0], camera.eye - centroid, camera.forward());
                 let clip = tri.map(|p| vp * Vec4::new(p.x, p.y, p.z, 1.0));

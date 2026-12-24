@@ -98,7 +98,7 @@ fn every_face_points_away_from_the_wall_and_winds_counter_clockwise() {
     let (a, b) = (Vec3::new(1.0, 0.0, 0.5), Vec3::new(4.0, 0.0, 2.5));
     for m in [Material::Wall, Material::WallTop] {
         let mesh = scene.mesh(m).unwrap();
-        for (t, n) in mesh.triangles().zip(mesh.normals.chunks_exact(3)) {
+        for (t, n) in mesh.triangles().zip(mesh.normals.as_chunks::<3>().0) {
             let n = n[0];
             assert!((t[1] - t[0]).cross(t[2] - t[0]).dot(n) > 0.0, "winding");
             let c = (t[0] + t[1] + t[2]) / 3.0;
