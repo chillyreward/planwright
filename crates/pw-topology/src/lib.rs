@@ -14,6 +14,7 @@ use pw_geom::{
     Mm, PointMm, Vec2, collinear_overlap, cross, project_on_segment, round_mm, segment_intersection,
 };
 
+pub mod outline;
 mod rooms;
 pub use rooms::{Room, detect_rooms, room_at};
 

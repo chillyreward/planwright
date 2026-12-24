@@ -10,6 +10,7 @@ mod host;
 mod paint;
 mod props;
 pub mod theme;
+mod view3d;
 mod widgets;
 
 pub use app::PlanwrightApp;

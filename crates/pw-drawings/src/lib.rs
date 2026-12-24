@@ -5,11 +5,10 @@
 //! paints these same shapes on screen and [`svg::to_svg`] writes them to a file, so the exported
 //! plan always matches what the designer saw.
 
-use std::collections::BTreeMap;
-
-use pw_doc::{DesignDocument, End, OpeningKind, Side, Wall};
-use pw_geom::{Vec2, Vec2 as V2, cross, format_mm, round_mm};
+use pw_doc::{DesignDocument, End, OpeningKind, Side};
+use pw_geom::{Vec2, format_mm, round_mm};
 use pw_topology::Room;
+pub use pw_topology::outline::{WallFrame, WallOutline, wall_outlines};
 
 pub mod svg;
 
@@ -79,126 +78,6 @@ impl Default for PlanOptions {
     }
 }
 
-/// The geometry of one wall that renderers and hit tests share.
-#[derive(Clone, Copy, Debug)]
-pub struct WallFrame {
-    pub a: Vec2,
-    pub b: Vec2,
-    /// Unit direction a → b.
-    pub u: Vec2,
-    /// Unit normal (positive side).
-    pub n: Vec2,
-    pub len: f64,
-    pub half: f64,
-}
-
-impl WallFrame {
-    pub fn of(doc: &DesignDocument, w: &Wall) -> Option<Self> {
-        let (a, b) = doc.wall_ends(w)?;
-        let (a, b) = (a.to_vec2(), b.to_vec2());
-        let u = (b - a).normalized()?;
-        Some(Self {
-            a,
-            b,
-            u,
-            n: u.normal(),
-            len: (b - a).length(),
-            half: w.thickness as f64 / 2.0,
-        })
-    }
-
-    /// The point `s` mm along the centreline and `side` mm off it (positive side is +).
-    pub fn at(&self, s: f64, side: f64) -> Vec2 {
-        self.a + self.u * s + self.n * side
-    }
-
-    /// The rectangle of the wall between `s0` and `s1` along it.
-    pub fn band(&self, s0: f64, s1: f64) -> Vec<Vec2> {
-        vec![
-            self.at(s0, -self.half),
-            self.at(s1, -self.half),
-            self.at(s1, self.half),
-            self.at(s0, self.half),
-        ]
-    }
-}
-
-/// How each wall end is finished where it meets other walls.
-#[derive(Clone, Copy, Debug)]
-enum EndCap {
-    /// Square end, pushed this far past the corner so joined walls meet without a notch.
-    Extend(f64),
-    /// Mitred against the one other wall at this corner: the corner points on the wall's
-    /// negative and positive sides.
-    Mitre { neg: V2, pos: V2 },
-}
-
-fn end_caps(doc: &DesignDocument) -> BTreeMap<(String, bool), EndCap> {
-    let mut out = BTreeMap::new();
-    let frames: BTreeMap<&str, WallFrame> = doc
-        .walls
-        .values()
-        .filter_map(|w| WallFrame::of(doc, w).map(|f| (w.id.as_str(), f)))
-        .collect();
-    for w in doc.walls.values() {
-        let Some(f) = frames.get(w.id.as_str()) else {
-            continue;
-        };
-        for (vid, is_a) in [(&w.a, true), (&w.b, false)] {
-            let others: Vec<(&Wall, &WallFrame)> = doc
-                .walls
-                .values()
-                .filter(|o| o.id != w.id && (o.a == *vid || o.b == *vid))
-                .filter_map(|o| frames.get(o.id.as_str()).map(|of| (o, of)))
-                .collect();
-            let angled: Vec<&(&Wall, &WallFrame)> = others
-                .iter()
-                .filter(|(_, of)| cross(f.u, of.u).abs() > 1e-6)
-                .collect();
-            let cap = match others.as_slice() {
-                [(o, of)] if !angled.is_empty() => {
-                    mitre(f, is_a, of, o.a == *vid).unwrap_or(EndCap::Extend(of.half))
-                }
-                _ => EndCap::Extend(
-                    angled
-                        .iter()
-                        .map(|(o, _)| o.thickness as f64 / 2.0)
-                        .fold(0.0_f64, f64::max),
-                ),
-            };
-            out.insert((w.id.clone(), is_a), cap);
-        }
-    }
-    out
-}
-
-/// Mitre between wall `f` (meeting the corner at its `a` end when `f_at_a`) and wall `g`.
-fn mitre(f: &WallFrame, f_at_a: bool, g: &WallFrame, g_at_a: bool) -> Option<EndCap> {
-    let v = if f_at_a { f.a } else { f.b };
-    // Directions pointing away from the corner, and their normals.
-    let d1 = if f_at_a { f.u } else { f.u * -1.0 };
-    let d2 = if g_at_a { g.u } else { g.u * -1.0 };
-    let (n1, n2) = (d1.normal(), d2.normal());
-    let p_plus = pw_geom::line_intersection(v + n1 * f.half, d1, v - n2 * g.half, d2)?;
-    let p_minus = pw_geom::line_intersection(v - n1 * f.half, d1, v + n2 * g.half, d2)?;
-    let limit = 4.0 * f.half.max(g.half) + 1.0;
-    if (p_plus - v).length() > limit || (p_minus - v).length() > limit {
-        return None;
-    }
-    // `n1` is the wall's own normal at end a and the reverse at end b.
-    Some(if f_at_a {
-        EndCap::Mitre {
-            neg: p_minus,
-            pos: p_plus,
-        }
-    } else {
-        EndCap::Mitre {
-            neg: p_plus,
-            pos: p_minus,
-        }
-    })
-}
-
 /// The plan as shapes, in drawing order (floors, walls, openings, text).
 pub fn plan(doc: &DesignDocument, rooms: &[Room], opts: PlanOptions) -> Vec<Shape> {
     let mut shapes = Vec::new();
@@ -210,18 +89,12 @@ pub fn plan(doc: &DesignDocument, rooms: &[Room], opts: PlanOptions) -> Vec<Shap
             });
         }
     }
-    let caps = end_caps(doc);
     let mut texts = Vec::new();
-    for w in doc.walls.values() {
-        let Some(f) = WallFrame::of(doc, w) else { continue };
-        let cap_a = caps
-            .get(&(w.id.clone(), true))
-            .copied()
-            .unwrap_or(EndCap::Extend(0.0));
-        let cap_b = caps
-            .get(&(w.id.clone(), false))
-            .copied()
-            .unwrap_or(EndCap::Extend(0.0));
+    for out in wall_outlines(doc) {
+        let Some(w) = doc.walls.get(&out.wall_id) else {
+            continue;
+        };
+        let f = out.frame;
         let mut gaps: Vec<(f64, f64)> = doc
             .openings
             .values()
@@ -247,18 +120,8 @@ pub fn plan(doc: &DesignDocument, rooms: &[Room], opts: PlanOptions) -> Vec<Shap
             runs.push((s, f.len));
         }
         for (r0, r1) in runs {
-            let (a_neg, a_pos) = match cap_a {
-                EndCap::Mitre { neg, pos } if r0 <= 0.0 => (neg, pos),
-                EndCap::Extend(e) if r0 <= 0.0 => (f.at(-e, -f.half), f.at(-e, f.half)),
-                _ => (f.at(r0, -f.half), f.at(r0, f.half)),
-            };
-            let (b_neg, b_pos) = match cap_b {
-                EndCap::Mitre { neg, pos } if r1 >= f.len => (neg, pos),
-                EndCap::Extend(e) if r1 >= f.len => (f.at(f.len + e, -f.half), f.at(f.len + e, f.half)),
-                _ => (f.at(r1, -f.half), f.at(r1, f.half)),
-            };
             shapes.push(Shape::Polygon {
-                pts: vec![a_neg, b_neg, b_pos, a_pos],
+                pts: out.band(r0, r1).to_vec(),
                 ink: Ink::Wall,
             });
         }
@@ -449,7 +312,7 @@ mod tests {
         pw_topology::add_wall(&mut d, PointMm::new(0, 0), PointMm::new(3000, 0), 200, 2700).unwrap();
         pw_topology::add_wall(&mut d, PointMm::new(3000, 0), PointMm::new(3000, 2000), 200, 2700).unwrap();
         let shapes = plan(&d, &[], PlanOptions::default());
-        let pts: Vec<V2> = shapes
+        let pts: Vec<Vec2> = shapes
             .iter()
             .filter_map(|s| match s {
                 Shape::Polygon { pts, ink: Ink::Wall } => Some(pts.clone()),
@@ -458,7 +321,7 @@ mod tests {
             .flatten()
             .collect();
         // Both walls reach the outer corner (3100, -100) and the inner corner (2900, 100).
-        for c in [V2::new(3100.0, -100.0), V2::new(2900.0, 100.0)] {
+        for c in [Vec2::new(3100.0, -100.0), Vec2::new(2900.0, 100.0)] {
             assert_eq!(
                 pts.iter().filter(|p| (**p - c).length() < 1e-6).count(),
                 2,

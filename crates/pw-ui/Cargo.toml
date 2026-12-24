@@ -12,6 +12,8 @@ pw-doc = { workspace = true }
 pw-engine = { workspace = true }
 pw-topology = { workspace = true }
 pw-drawings = { workspace = true }
+pw-mesh = { workspace = true }
+bytemuck = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 serde_json = { workspace = true }
