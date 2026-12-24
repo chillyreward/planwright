@@ -9,6 +9,7 @@ use crate::canvas::PlanView;
 use crate::editor::{Editor, Tool};
 use crate::host::Host;
 use crate::theme::{self, TOKENS};
+use crate::view3d::View3d;
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
@@ -22,10 +23,22 @@ const FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F);
 /// Storage keys for the autosave (local storage in the browser, a file on the desktop).
 const AUTOSAVE: &str = "planwright.autosave";
 const AUTOSAVE_PATH: &str = "planwright.autosave.path";
+/// Which views were showing (plan, plan and 3D, or 3D), restored on the next start.
+const LAYOUT: &str = "planwright.layout";
+
+/// What the main area shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    Plan,
+    Split,
+    Model,
+}
 
 pub struct PlanwrightApp {
     session: Session,
     view: PlanView,
+    view3d: View3d,
+    layout: Layout,
     editor: Editor,
     host: Box<dyn Host>,
     hover: Option<pw_geom::PointMm>,
@@ -56,10 +69,17 @@ impl PlanwrightApp {
                 notice = Some("Restored the design from your last session".to_owned());
             }
         }
+        let layout = match cc.storage.and_then(|s| s.get_string(LAYOUT)).as_deref() {
+            Some("split") => Layout::Split,
+            Some("3d") => Layout::Model,
+            _ => Layout::Plan,
+        };
         let session_rev = session.revision();
         Self {
             session,
             view: PlanView::default(),
+            view3d: View3d::default(),
+            layout,
             editor: Editor::default(),
             host,
             hover: None,
@@ -174,7 +194,9 @@ impl PlanwrightApp {
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
-        let typing = ui.memory(|m| m.focused().is_some());
+        // The 3D view takes keyboard focus to walk; it is not a text field, so undo still works.
+        let in_3d = self.view3d.has_focus(ui);
+        let typing = ui.memory(|m| m.focused().is_some()) && !in_3d;
         if ui.input_mut(|i| i.consume_shortcut(&SAVE_AS)) {
             self.save(true);
         } else if ui.input_mut(|i| i.consume_shortcut(&SAVE)) {
@@ -197,10 +219,47 @@ impl PlanwrightApp {
         } else if ui.input_mut(|i| i.consume_shortcut(&UNDO)) && self.session.can_undo() {
             self.run("undo", json!({}));
         }
+        if in_3d || self.layout == Layout::Model {
+            return;
+        }
         if !self.editor.drawing() && ui.input_mut(|i| i.consume_shortcut(&FIT)) {
             self.view.request_fit();
         }
         self.editor.keys(ui, &mut self.session);
+    }
+
+    fn plan_canvas(&mut self, ui: &mut Ui) {
+        let grid = self.session.document().meta.grid_size;
+        let bounds = self.editor.bounds();
+        let frame = self.view.frame(ui, grid, bounds);
+        let desc = self.editor.describe(self.session.document());
+        frame
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &desc));
+        self.editor.canvas(ui, &mut self.session, &self.view, &frame);
+        if let Some(wk) = self.view3d.walker() {
+            // Where the walker stands in the 3D view, and which way they look.
+            let painter = ui.painter_at(frame.rect);
+            let at = self.view.to_screen(frame.rect, pw_geom::Vec2::new(wk.x, wk.y));
+            let f = wk.facing();
+            for side in [-0.5_f64, 0.5] {
+                let (s, c) = side.sin_cos();
+                let d = pw_geom::Vec2::new(f.x * c - f.y * s, f.x * s + f.y * c);
+                let tip = at + egui::vec2(d.x as f32, d.y as f32) * 34.0;
+                painter.line_segment([at, tip], egui::Stroke::new(1.5, TOKENS.accent));
+            }
+            painter.circle(
+                at,
+                6.0,
+                TOKENS.accent,
+                egui::Stroke::new(2.0, TOKENS.chrome_raised),
+            );
+        }
+        if frame.hover != self.hover {
+            // The status bar was drawn before the canvas this frame: draw once more so it is current.
+            self.hover = frame.hover;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn menu_bar(&mut self, ui: &mut Ui) {
@@ -244,6 +303,12 @@ impl PlanwrightApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                for (l, label) in [(Layout::Plan, "Plan"), (Layout::Split, "Plan and 3D"), (Layout::Model, "3D")] {
+                    if ui.radio(self.layout == l, label).clicked() {
+                        self.layout = l;
+                    }
+                }
+                ui.separator();
                 if ui.add(Button::new("Fit plan").shortcut_text("F")).clicked() {
                     self.view.request_fit();
                 }
@@ -252,6 +317,18 @@ impl PlanwrightApp {
                     self.editor.snap_on = !self.editor.snap_on;
                 }
             });
+            ui.add_space(16.0);
+            ui.separator();
+            for (l, label, tip) in [
+                (Layout::Plan, "Plan", "Draw and edit the floor plan"),
+                (Layout::Split, "Plan + 3D", "Edit the plan and see the model update beside it"),
+                (Layout::Model, "3D", "Look at and walk through the model"),
+            ] {
+                if ui.selectable_label(self.layout == l, label).on_hover_text(tip).clicked() {
+                    self.layout = l;
+                }
+            }
+            ui.separator();
             ui.menu_button("Help", |ui| {
                 ui.set_max_width(380.0);
                 for line in [
@@ -289,6 +366,11 @@ impl PlanwrightApp {
                     .on_hover_text(format!("{} ({})", t.name(), t.key_label()));
                 if resp.clicked() {
                     self.editor.set_tool(t);
+                    // The tools draw on the plan: picking one while only the 3D view shows brings
+                    // the plan back beside it.
+                    if self.layout == Layout::Model {
+                        self.layout = Layout::Split;
+                    }
                 }
             }
             ui.add_space(12.0);
@@ -380,7 +462,7 @@ impl PlanwrightApp {
 }
 
 impl eframe::App for PlanwrightApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.poll_files();
         self.shortcuts(ui);
         let bar = Frame::new()
@@ -408,18 +490,44 @@ impl eframe::App for PlanwrightApp {
             });
         CentralPanel::no_frame().show(ui, |ui| {
             self.editor.refresh(&self.session);
-            let grid = self.session.document().meta.grid_size;
-            let bounds = self.editor.bounds();
-            let frame = self.view.frame(ui, grid, bounds);
-            let desc = self.editor.describe(self.session.document());
-            frame
-                .response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &desc));
-            self.editor.canvas(ui, &mut self.session, &self.view, &frame);
-            if frame.hover != self.hover {
-                // The status bar was drawn before the canvas this frame: draw once more so it is current.
-                self.hover = frame.hover;
-                ui.ctx().request_repaint();
+            let full = ui.available_rect_before_wrap();
+            let half = full.width() / 2.0;
+            let (plan, model) = match self.layout {
+                Layout::Plan => (Some(full), None),
+                Layout::Model => (None, Some(full)),
+                Layout::Split => (
+                    Some(egui::Rect::from_min_max(
+                        full.min,
+                        egui::pos2(full.min.x + half - 0.5, full.max.y),
+                    )),
+                    Some(egui::Rect::from_min_max(
+                        egui::pos2(full.min.x + half + 0.5, full.min.y),
+                        full.max,
+                    )),
+                ),
+            };
+            if let Some(r) = plan {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| self.plan_canvas(ui));
+            } else {
+                self.hover = None;
+            }
+            if let Some(r) = model {
+                if plan.is_some() {
+                    ui.painter()
+                        .vline(r.min.x - 0.5, r.y_range(), egui::Stroke::new(1.0, TOKENS.border));
+                }
+                let rooms = self.editor.rooms().to_vec();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    Frame::new()
+                        .fill(TOKENS.chrome_raised)
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.view3d.toolbar(ui, &rooms);
+                        });
+                    self.view3d.show(ui, frame, &self.session, &rooms);
+                });
             }
         });
         self.discard_dialog(ui);
@@ -430,6 +538,12 @@ impl eframe::App for PlanwrightApp {
             storage.set_string(AUTOSAVE, text);
             storage.set_string(AUTOSAVE_PATH, self.session.path().unwrap_or_default().to_owned());
         }
+        let layout = match self.layout {
+            Layout::Plan => "plan",
+            Layout::Split => "split",
+            Layout::Model => "3d",
+        };
+        storage.set_string(LAYOUT, layout.to_owned());
     }
 
     fn auto_save_interval(&self) -> std::time::Duration {

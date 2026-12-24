@@ -13,7 +13,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("pw-geom", 0),
     ("pw-doc", 1),
     ("pw-topology", 2),
-    ("pw-mesh", 2),
+    ("pw-mesh", 3),
     ("pw-parametric", 2),
     ("pw-drawings", 3),
     ("pw-cutlist", 3),

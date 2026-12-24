@@ -18,8 +18,8 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 |---|---|---|
 | 0 | `pw-geom` | Integer-mm points, f64 maths, polygons |
 | 1 | `pw-doc` | The design document, file format, invariants, migrations |
-| 2 | `pw-topology`, `pw-mesh`, `pw-parametric` | Wall graph and rooms; 3D meshes; cabinets → parts |
-| 3 | `pw-drawings`, `pw-cutlist` | Drawings and exports; nesting, BOM, quote |
+| 2 | `pw-topology`, `pw-parametric` | Wall graph, rooms and wall outlines (`outline`); cabinets → parts |
+| 3 | `pw-drawings`, `pw-mesh`, `pw-cutlist` | Drawings and exports; the 3D model, cameras, walkthrough collision and the CPU renderer; nesting, BOM, quote |
 | 4 | `pw-engine` | `Session`, the command registry, undo, selection, snapping |
 | 5 | `pw-ui`, `pw-mcp`, `pw-py` | egui front end; MCP server; Python bindings |
 | 6 | `planwright`, `planwright-web`, `planwright-cli` | Desktop app, web build, CLI |
@@ -42,7 +42,8 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 
 - **All stored lengths are integer millimetres** (`pw_geom::Mm = i64`). Maths runs in `f64`; round to whole millimetres only when a change is committed, not during a live drag.
 - **Plan space:** origin (0, 0), **+x right, +y down** (like SVG). Never flip y in stored data.
-- **3D mapping:** world X = x / 1000, world Z = y / 1000, world Y (up) = height / 1000. 1 unit = 1 metre.
+- **3D mapping:** world X = x / 1000, world Z = y / 1000, world Y (up) = height / 1000. 1 unit = 1 metre. Camera yaw uses the plan's angles: 0 looks along plan +x, 90° along plan +y.
+- **3D lighting** lives in `pw_mesh::shade` and is copied exactly into `crates/pw-ui/src/view3d.wgsl`; change both together so CLI pictures and tests keep matching the app.
 - Areas display in m² to 2 decimals; lengths in mm by default, with thin-space thousands (`12 450 mm`).
 - Wall sides: for wall `a → b` with direction `d`, the normal is `n = (−d.y, d.x)`; sides are `positive` (+n) and `negative`. Never "left/right".
 
