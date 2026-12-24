@@ -26,14 +26,16 @@
 | Checkpoint | Evidence |
 |---|---|
 | A 2D edit shows in 3D in the same frame (50-wall plan) | The scene is rebuilt from the session revision before drawing (`the_model_follows_every_change_to_the_design`). Timing for a much bigger plan: 312 walls, 132 doors, 144 rooms → 6 672 triangles. Rooms took 0.7 ms, the model 3.0 ms and walls-for-walking 2.1 ms (release build, `time_building_a_large_plan`). That is about 6 ms, and only on frames where the design changed. |
-| Walkthrough at 60 fps on the EliteBook and in Chrome | **Needs checking on the EliteBook**: this workspace has only a software GL driver (llvmpipe), where the desktop app runs correctly (screenshots below) but says nothing about real frame rates. The example flat is about 520 triangles, and drawing it is one indexed draw call plus one for glass. |
+| Walkthrough at 60 fps on the EliteBook and in Chrome | **Works on both paths; frame rate still needs the EliteBook.** The desktop app runs correctly here on a software GL driver (llvmpipe), including walking with W A S D (screenshot below). The CI web build runs in Chrome through WebGL2 (screenshot below). Neither machine says anything about real frame rates. The example flat is about 520 triangles, drawn in one indexed draw call plus one for glass. |
 | The CLI renders a PNG of any camera for tests | `planwright-cli render … --png` (orbit or `--walk`). Tests render with the same code and check pixels: the view from above is the right way round (plan right is image right, plan down is image down), and a walker facing a wall sees the wall. |
 
 **Tests added (23):** wall, window and door surface areas exact to the square millimetre; faces point outward and wind correctly; floors and ceilings equal the room areas; picture orientation; walker sight line; render determinism; depth range; framing in wide and narrow views; pitch limits; sliding along walls; doors passable, walls not; sRGB round trip; two-sided lighting; walk start position; model rebuilt on edit and on switching to walking.
 
-`cargo xtask ci` passes (fmt, clippy with `-D warnings`, all tests, layers).
+`cargo xtask ci` passes (fmt, clippy with `-D warnings`, all tests, layers). In GitHub Actions the Windows app and the web build also pass.
 
-![The app: plan and 3D side by side, walking through the living room](img/editor-split.png)
+![Desktop: plan and 3D side by side, walking through the living room](img/editor-split.png)
+
+![Web build in Chrome (WebGL2): plan and 3D side by side](img/web-split.png)
 
 ## Known gaps
 
