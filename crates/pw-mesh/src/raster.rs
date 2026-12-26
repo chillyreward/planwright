@@ -9,7 +9,7 @@
 use glam::{Vec3, Vec4};
 
 use crate::camera::Camera;
-use crate::scene::{Material, Scene};
+use crate::scene::Scene;
 use crate::shade::{BACKGROUND, linear_to_srgb, shade, srgb_to_linear};
 
 /// An RGBA image, 8 bits per channel, sRGB, rows top to bottom.
@@ -50,11 +50,10 @@ pub fn render(scene: &Scene, camera: &Camera, width: u32, height: u32, supersamp
         depth: &mut depth,
     };
     for pass_transparent in [false, true] {
-        for m in Material::ALL {
+        for (&m, mesh) in &scene.parts {
             if m.is_transparent() != pass_transparent {
                 continue;
             }
-            let Some(mesh) = scene.mesh(m) else { continue };
             for (tri, n) in mesh.triangles().zip(mesh.normals.as_chunks::<3>().0) {
                 let centroid = (tri[0] + tri[1] + tri[2]) / 3.0;
                 let (rgb, alpha) = shade(m, n[0], camera.eye - centroid, camera.forward());

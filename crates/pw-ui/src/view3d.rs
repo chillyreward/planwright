@@ -13,7 +13,7 @@ use eframe::wgpu::util::DeviceExt;
 use egui::{Key, Rect, Response, Sense, Ui};
 use pw_engine::Session;
 use pw_mesh::shade::{self, BACKGROUND};
-use pw_mesh::{Material, Obstacles, Orbit, Scene, SceneOptions, Walker, build_scene};
+use pw_mesh::{Obstacles, Orbit, Scene, SceneOptions, Walker, build_scene};
 use pw_topology::Room;
 
 use crate::theme::TOKENS;
@@ -572,8 +572,7 @@ impl Gpu {
         let mut verts: Vec<Vertex> = Vec::new();
         let mut opaque: Vec<u32> = Vec::new();
         let mut glass: Vec<u32> = Vec::new();
-        for m in Material::ALL {
-            let Some(mesh) = scene.mesh(m) else { continue };
+        for (&m, mesh) in &scene.parts {
             let [r, g, b, a] = shade::srgba(m);
             let color = [
                 shade::srgb_to_linear(r),
@@ -804,7 +803,7 @@ mod tests {
         let orbit_tris = v.scene.triangle_count();
         v.walk_in(&rooms, None);
         v.rebuild(&s, &rooms);
-        assert!(v.scene.mesh(Material::Ceiling).is_some());
+        assert!(v.scene.mesh(pw_mesh::Material::Ceiling).is_some());
         assert!(v.scene.triangle_count() > orbit_tris);
     }
 }

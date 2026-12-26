@@ -7,6 +7,7 @@
 
 pub mod camera;
 pub mod collide;
+pub mod gltf;
 pub mod raster;
 pub mod scene;
 pub mod shade;

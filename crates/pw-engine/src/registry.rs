@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{CmdError, Session, cmds};
+use crate::{CmdError, Session, cmds, elec, items};
 
 /// One user-visible action.
 pub struct CommandSpec {
@@ -148,13 +148,161 @@ pub static COMMANDS: &[CommandSpec] = &[
         true,
         cmds::room_name
     ),
+    cmd!(
+        "room.setFloor",
+        "Set room floor",
+        "at: [x, y] inside the room; material: id, or null to clear",
+        true,
+        items::room_set_floor
+    ),
+    cmd!(
+        "item.add",
+        "Add cabinet or furniture",
+        "kind: base|wall|tall|corner|filler|worktop|sofa|bed|table|chair|desk|wardrobe|block; on a wall: wall + side + offset (mm from end a to the item's start) or at: [x, y] near a wall; elevation (mm, underside above floor); furniture: at: [x, y] (centre), rotation (degrees). Sizes: width, height, depth, plinth, doors, drawers, shelves, board, back, blind, blindEnd: a|b, thickness (worktops), label. Materials: carcassMaterial, frontMaterial, material",
+        true,
+        items::item_add
+    ),
+    cmd!(
+        "item.update",
+        "Change cabinet or furniture",
+        "item: id; any size or material field of item.add; reflow: bool (true) — a wider or narrower cabinet moves the units after it along",
+        true,
+        items::item_update
+    ),
+    cmd!(
+        "item.move",
+        "Move cabinet or furniture",
+        "item: id; on a wall: offset, along (mm to add), elevation, side, wall; free-standing: at: [x, y], dx, dy, rotation",
+        true,
+        items::item_move
+    ),
+    cmd!(
+        "item.delete",
+        "Delete cabinet or furniture",
+        "item: id or items: [ids]",
+        true,
+        items::item_delete
+    ),
+    cmd!(
+        "item.list",
+        "List cabinets and furniture",
+        "",
+        false,
+        items::item_list
+    ),
+    cmd!(
+        "item.parts",
+        "List an item's panels",
+        "item: id — every panel with its cut size (length with the grain × width × thickness)",
+        false,
+        items::item_parts
+    ),
+    cmd!(
+        "run.fill",
+        "Fill a wall with cabinets",
+        "wall: id; side: positive|negative; row: base|wall|tall (base); from, to: mm along the wall (the free stretches); widths: [mm] (800, 600, 500, 450, 400, 300); height, depth, elevation, frontMaterial, carcassMaterial… for every unit",
+        true,
+        items::run_fill
+    ),
+    cmd!(
+        "worktop.fit",
+        "Fit worktops",
+        "wall: id; side: positive|negative; material (white-quartz); thickness (38); overhang (20) past the doors, or depth",
+        true,
+        items::worktop_fit
+    ),
+    cmd!("material.list", "List materials", "", false, items::material_list),
+    cmd!(
+        "material.add",
+        "Add material",
+        "name: text; usedFor: board|worktop|floor|furniture; color: #RRGGBB",
+        true,
+        items::material_add
+    ),
+    cmd!(
+        "material.update",
+        "Change material",
+        "material: id (this design's only); name; color: #RRGGBB",
+        true,
+        items::material_update
+    ),
+    cmd!(
+        "material.delete",
+        "Delete material",
+        "material: id — refused while something is made of it",
+        true,
+        items::material_delete
+    ),
+    cmd!(
+        "electrical.add",
+        "Add electrical point",
+        "kind: socket|doubleSocket|switch|cookerUnit|light|spotlight; wall points: wall + side + offset (to the centre) or at: [x, y] near a wall; height (mm, centre above floor); lights: at: [x, y]; circuit: name",
+        true,
+        elec::electrical_add
+    ),
+    cmd!(
+        "electrical.update",
+        "Change electrical point",
+        "point: id; circuit; wall points: at, side, offset, height; lights: at, dx, dy",
+        true,
+        elec::electrical_update
+    ),
+    cmd!(
+        "electrical.delete",
+        "Delete electrical point",
+        "point: id or points: [ids]",
+        true,
+        elec::electrical_delete
+    ),
+    cmd!(
+        "electrical.link",
+        "Link switch to lights",
+        "switch: id; lights: [ids] (replaces the list; [] unlinks)",
+        true,
+        elec::electrical_link
+    ),
+    cmd!(
+        "electrical.list",
+        "List electrical points",
+        "",
+        false,
+        elec::electrical_list
+    ),
     cmd!("export.json", "Design as JSON", "", false, cmds::export_json),
     cmd!(
         "export.svg",
         "Export plan as SVG",
-        "path: file (optional, else the SVG is returned); title: text; dimensions: bool (true)",
+        "path: file (optional, else the SVG is returned); title: text; dimensions: bool (true); electrical: bool (false)",
         false,
         cmds::export_svg
+    ),
+    cmd!(
+        "export.elevation",
+        "Export wall elevation as SVG",
+        "wall: id; side: positive|negative (positive); path: file (optional)",
+        false,
+        cmds::export_elevation
+    ),
+    cmd!(
+        "export.pdf",
+        "Export drawing set as PDF",
+        "path: file (optional, else the PDF text is returned); title: project name; date: text (today). A3 sheets: plan, electrical layout, an elevation of every wall face with cabinets or electrical points",
+        false,
+        cmds::export_pdf
+    ),
+    cmd!(
+        "export.dxf",
+        "Export drawings as DXF",
+        "path: file (optional) — the same drawings as the PDF, side by side, at 1:1 in mm, on named layers",
+        false,
+        cmds::export_dxf
+    ),
+    cmd!(
+        "export.gltf",
+        "Export 3D model as glTF",
+        "path: file (optional); title: text; ceilings: bool (false)",
+        false,
+        cmds::export_gltf
     ),
     cmd!(
         "file.save",

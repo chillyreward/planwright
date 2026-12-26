@@ -272,3 +272,62 @@ fn time_building_a_large_plan() {
         obs.len()
     );
 }
+
+#[test]
+fn a_cabinet_stands_on_the_floor_against_its_wall() {
+    use pw_doc::{Cabinet, CabinetKind, Item, ItemKind, Mount, Side};
+    let mut d = DesignDocument::new();
+    for (id, x, y) in [("v1", 0, 0), ("v2", 3000, 0)] {
+        d.vertices
+            .insert(id.into(), pw_doc::Vertex { id: id.into(), x, y });
+    }
+    d.walls.insert(
+        "w1".into(),
+        pw_doc::Wall {
+            id: "w1".into(),
+            a: "v1".into(),
+            b: "v2".into(),
+            thickness: 200,
+            height: 2700,
+        },
+    );
+    d.items.insert(
+        "i1".into(),
+        Item {
+            id: "i1".into(),
+            kind: ItemKind::Cabinet(Cabinet::standard(CabinetKind::Base, 600)),
+            mount: Mount::Wall {
+                wall_id: "w1".into(),
+                side: Side::Positive,
+                offset: 1000,
+                elevation: 0,
+            },
+        },
+    );
+    let scene = build_scene(&d, &[], SceneOptions::default());
+    let paint: Vec<glam::Vec3> = scene
+        .parts
+        .iter()
+        .filter(|(m, _)| matches!(m, Material::Paint(_)))
+        .flat_map(|(_, mesh)| mesh.positions.iter().copied())
+        .collect();
+    let lo = paint.iter().fold(glam::Vec3::splat(f32::MAX), |a, p| a.min(*p));
+    let hi = paint.iter().fold(glam::Vec3::splat(f32::MIN), |a, p| a.max(*p));
+    // 600 wide from x = 1.0 m, back on the face at y = 0.1 m, 580 mm deep with its doors, 870 mm tall.
+    for (got, want) in [
+        (lo.x, 1.0),
+        (hi.x, 1.6),
+        (lo.z, 0.1),
+        (hi.z, 0.68),
+        (lo.y, 0.0),
+        (hi.y, 0.87),
+    ] {
+        assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+    }
+    // Two doors, two handles.
+    assert!(
+        scene
+            .mesh(Material::Fitting)
+            .is_some_and(|m| m.triangle_count() == 24)
+    );
+}

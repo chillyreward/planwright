@@ -23,6 +23,8 @@ pub struct Tokens {
     pub plan_muted: Color32,
     /// Background of the small labels that follow the pointer.
     pub chip: Color32,
+    /// Fill under cabinets, worktops and furniture on the plan.
+    pub item_fill: Color32,
 }
 
 pub const TOKENS: Tokens = Tokens {
@@ -38,6 +40,7 @@ pub const TOKENS: Tokens = Tokens {
     floor: Color32::from_rgb(0xEF, 0xEB, 0xE2),
     plan_muted: Color32::from_rgb(0x5F, 0x63, 0x68),
     chip: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    item_fill: Color32::from_rgb(0xFF, 0xFF, 0xFF),
 };
 
 /// Wall fill when a wall is hovered (graphite lifted towards the accent).

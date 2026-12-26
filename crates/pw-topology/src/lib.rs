@@ -15,6 +15,7 @@ use pw_geom::{
 };
 
 pub mod outline;
+pub mod placement;
 mod rooms;
 pub use rooms::{Room, detect_rooms, room_at};
 
@@ -95,6 +96,15 @@ pub fn split_wall(doc: &mut DesignDocument, wall_id: &str, p: PointMm) -> TopoRe
             ));
         }
     }
+    for i in doc.items.values() {
+        if let Some((w, _, off)) = i.on_wall()
+            && w == wall_id
+            && off < d
+            && d < off + i.width()
+        {
+            return Err(format!("a corner there would cut through {} {}", i.word(), i.id));
+        }
+    }
     let vid = vertex_at(doc, p).unwrap_or_else(|| new_vertex(doc, p));
     let new_id = next_id(doc, "w");
     doc.walls.insert(
@@ -113,6 +123,28 @@ pub fn split_wall(doc: &mut DesignDocument, wall_id: &str, p: PointMm) -> TopoRe
         if o.offset * 2 - o.width >= d * 2 {
             o.wall_id = new_id.clone();
             o.offset -= d;
+        }
+    }
+    for i in doc.items.values_mut() {
+        if let pw_doc::Mount::Wall {
+            wall_id: w, offset, ..
+        } = &mut i.mount
+            && w == wall_id
+            && *offset >= d
+        {
+            *w = new_id.clone();
+            *offset -= d;
+        }
+    }
+    for e in doc.electrical.values_mut() {
+        if let pw_doc::ElectricalMount::Wall {
+            wall_id: w, offset, ..
+        } = &mut e.mount
+            && w == wall_id
+            && *offset > d
+        {
+            *w = new_id.clone();
+            *offset -= d;
         }
     }
     Ok((vid, new_id))
@@ -296,6 +328,28 @@ pub fn merge_vertices(doc: &mut DesignDocument, keep: &str, drop: &str) -> TopoR
                 o.id
             ));
         }
+        if let Some(i) = doc
+            .items
+            .values()
+            .find(|i| i.on_wall().is_some_and(|(w, ..)| w == id))
+        {
+            return Err(format!(
+                "that would remove wall {id}, which holds {} {}",
+                i.word(),
+                i.id
+            ));
+        }
+        if let Some(e) = doc
+            .electrical
+            .values()
+            .find(|e| e.on_wall().is_some_and(|(w, ..)| w == id))
+        {
+            return Err(format!(
+                "that would remove wall {id}, which holds {} {}",
+                e.kind.word(),
+                e.id
+            ));
+        }
         doc.walls.remove(&id);
     }
     Ok(())
@@ -325,6 +379,10 @@ pub fn delete_wall(doc: &mut DesignDocument, id: &str) -> TopoResult<()> {
         .remove(id)
         .ok_or_else(|| format!("there is no wall {id}"))?;
     doc.openings.retain(|_, o| o.wall_id != id);
+    doc.items
+        .retain(|_, i| i.on_wall().is_none_or(|(wid, ..)| wid != id));
+    doc.electrical
+        .retain(|_, e| e.on_wall().is_none_or(|(wid, ..)| wid != id));
     for vid in [&w.a, &w.b] {
         match walls_at(doc, vid).len() {
             0 => {
@@ -363,17 +421,85 @@ pub fn heal(doc: &mut DesignDocument, vertex: &str) {
     }
     let len1 = round_mm(pp.distance(vp));
     let len2 = round_mm(vp.distance(qp));
+    // The merged wall runs p → q. A half that ran the other way is mirrored: what was measured
+    // from its far end is now measured from p, and its two sides swap.
+    let flip1 = a1.a != p;
+    let flip2 = a2.a != *vertex;
+    let map = |wall: &str, start: Mm, width: Mm| -> Option<(Mm, bool)> {
+        if wall == *w1 {
+            Some(if flip1 {
+                (len1 - start - width, true)
+            } else {
+                (start, false)
+            })
+        } else if wall == *w2 {
+            Some(if flip2 {
+                (len1 + len2 - start - width, true)
+            } else {
+                (len1 + start, false)
+            })
+        } else {
+            None
+        }
+    };
+    let swap = |s: pw_doc::Side| match s {
+        pw_doc::Side::Positive => pw_doc::Side::Negative,
+        pw_doc::Side::Negative => pw_doc::Side::Positive,
+    };
     for o in doc.openings.values_mut() {
-        if o.wall_id == *w1 && a1.a != p {
-            o.offset = len1 - o.offset;
-        } else if o.wall_id == *w2 {
-            o.offset = len1
-                + if a2.a == *vertex {
-                    o.offset
-                } else {
-                    len2 - o.offset
-                };
+        // Openings are measured to their centre: a zero-width "start" mirrors the centre.
+        if let Some((off, flipped)) = map(&o.wall_id, o.offset, 0) {
+            o.offset = off;
             o.wall_id = w1.clone();
+            if flipped {
+                o.swing = swap(o.swing);
+                o.hinge = match o.hinge {
+                    pw_doc::End::A => pw_doc::End::B,
+                    pw_doc::End::B => pw_doc::End::A,
+                };
+            }
+        }
+    }
+    for i in doc.items.values_mut() {
+        let width = i.width();
+        let mut mirrored = false;
+        if let pw_doc::Mount::Wall {
+            wall_id,
+            side,
+            offset,
+            ..
+        } = &mut i.mount
+            && let Some((off, flipped)) = map(wall_id, *offset, width)
+        {
+            *offset = off;
+            *wall_id = w1.clone();
+            if flipped {
+                *side = swap(*side);
+                mirrored = true;
+            }
+        }
+        // Mirrored along the wall, a corner unit's blind part is now at its other end.
+        if mirrored && let pw_doc::ItemKind::Cabinet(c) = &mut i.kind {
+            c.blind_end = match c.blind_end {
+                pw_doc::End::A => pw_doc::End::B,
+                pw_doc::End::B => pw_doc::End::A,
+            };
+        }
+    }
+    for e in doc.electrical.values_mut() {
+        if let pw_doc::ElectricalMount::Wall {
+            wall_id,
+            side,
+            offset,
+            ..
+        } = &mut e.mount
+            && let Some((off, flipped)) = map(wall_id, *offset, 0)
+        {
+            *offset = off;
+            *wall_id = w1.clone();
+            if flipped {
+                *side = swap(*side);
+            }
         }
     }
     if let Some(w) = doc.walls.get_mut(w1) {

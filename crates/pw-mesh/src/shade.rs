@@ -20,6 +20,8 @@ pub fn srgba(m: Material) -> [u8; 4] {
         Material::DoorLeaf => [0x9A, 0x8A, 0x77, 0xFF],
         Material::WindowFrame => [0x3B, 0x40, 0x45, 0xFF],
         Material::Glass => [0x9C, 0xC3, 0xD0, 0x5C],
+        Material::Paint([r, g, b]) => [r, g, b, 0xFF],
+        Material::Fitting => [0x5A, 0x5E, 0x63, 0xFF],
     }
 }
 

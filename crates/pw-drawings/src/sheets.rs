@@ -1,0 +1,107 @@
+//! The drawing set: the plan, the electrical layout and an elevation of every wall face that has
+//! cabinets or electrical points, each as a sheet with a title and notes for the title block.
+
+use pw_doc::{DesignDocument, ElectricalKind};
+use pw_topology::Room;
+
+use crate::{PlanOptions, Shape, electrical_code, elevation, elevation_faces, plan};
+
+#[derive(Clone, Debug)]
+pub struct Sheet {
+    /// "Floor plan", "Electrical layout", "Elevation A".
+    pub title: String,
+    /// What it shows, under the title.
+    pub subtitle: String,
+    /// The drawing, in model millimetres (plan space, or elevation space for elevations).
+    pub shapes: Vec<Shape>,
+    /// Lines for the notes box: a legend, or how to read the drawing.
+    pub notes: Vec<String>,
+}
+
+/// Elevation letters: A, B, … Z, then AA, AB.
+fn letter(i: usize) -> String {
+    let abc = |k: usize| char::from(b'A' + (k % 26) as u8);
+    if i < 26 {
+        abc(i).to_string()
+    } else {
+        format!("{}{}", abc(i / 26 - 1), abc(i))
+    }
+}
+
+pub fn drawing_set(doc: &DesignDocument, rooms: &[Room]) -> Vec<Sheet> {
+    let mut sheets = vec![Sheet {
+        title: "Floor plan".into(),
+        subtitle: format!(
+            "{} rooms · {:.2} m² floor area",
+            rooms.len(),
+            rooms.iter().map(Room::area_m2).sum::<f64>()
+        ),
+        shapes: plan(doc, rooms, PlanOptions::default()),
+        notes: vec![
+            "Dimensions in millimetres.".into(),
+            "Wall lengths are measured along wall centrelines.".into(),
+            "Dashed outlines: wall units, above the cut.".into(),
+            "Numbers on cabinets: their widths.".into(),
+        ],
+    }];
+    if !doc.electrical.is_empty() {
+        let mut notes = vec!["Legend:".to_owned()];
+        for k in ElectricalKind::ALL {
+            let n = doc.electrical.values().filter(|e| e.kind == k).count();
+            if n > 0 {
+                let code = electrical_code(k);
+                let mark = if code.is_empty() {
+                    "(x)".to_owned()
+                } else {
+                    code.to_owned()
+                };
+                notes.push(format!("{mark}  {} × {n}", k.word()));
+            }
+        }
+        notes.push("Dashed curves: switch to the lights it controls.".into());
+        notes.push("Labels under symbols: circuit names.".into());
+        sheets.push(Sheet {
+            title: "Electrical layout".into(),
+            subtitle: format!("{} points", doc.electrical.len()),
+            shapes: plan(
+                doc,
+                rooms,
+                PlanOptions {
+                    dimensions: false,
+                    electrical: true,
+                    ..Default::default()
+                },
+            ),
+            notes,
+        });
+    }
+    for (i, (wall, side, name)) in elevation_faces(doc, rooms).into_iter().enumerate() {
+        if let Some(e) = elevation(doc, rooms, &wall, side) {
+            sheets.push(Sheet {
+                title: format!("Elevation {}", letter(i)),
+                subtitle: name,
+                shapes: e.shapes,
+                notes: vec![
+                    "Seen from the room, facing the wall.".into(),
+                    "Dimensions in millimetres; heights from the finished floor.".into(),
+                    "Dashed lines on doors meet at the hinge side.".into(),
+                    "Electrical points: h = height to their centre.".into(),
+                ],
+            });
+        }
+    }
+    sheets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::letter;
+
+    #[test]
+    fn elevation_letters_run_past_z() {
+        assert_eq!(letter(0), "A");
+        assert_eq!(letter(25), "Z");
+        assert_eq!(letter(26), "AA");
+        assert_eq!(letter(27), "AB");
+    }
+}

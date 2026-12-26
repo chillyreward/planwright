@@ -5,14 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pw_geom::{Vec2, collinear_overlap, segment_intersection};
 
+use crate::items::limits;
 use crate::{
-    DesignDocument, MIN_WALL_LENGTH, OPENING_END_CLEARANCE, OpeningKind, WALL_HEIGHT, WALL_THICKNESS,
+    BUILTIN_MATERIALS, CabinetKind, DesignDocument, ElectricalMount, ItemKind, MIN_WALL_LENGTH, Mount,
+    OPENING_END_CLEARANCE, OpeningKind, WALL_HEIGHT, WALL_THICKNESS, parse_color,
 };
 
 /// One broken rule, with a sentence a designer can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
-    /// The invariant number in AGENTS.md §6 (9 is "values in range" for this build).
+    /// The invariant number in AGENTS.md §6 (9 is "values in range" for this build; 10 to 13 are
+    /// items, electrical points, materials and switch links, added in schema 3).
     pub rule: u8,
     pub message: String,
     /// The object to fix or remove: a wall, opening or corner id, or `meta`.
@@ -216,6 +219,10 @@ pub fn check(doc: &DesignDocument) -> Vec<Violation> {
         }
     }
 
+    check_materials(doc, &mut out);
+    check_items(doc, &mut out);
+    check_electrical(doc, &mut out);
+
     // 8. walls never cross or overlap mid-span
     let segs: Vec<(&str, &str, &str, Vec2, Vec2)> = doc
         .walls
@@ -248,6 +255,301 @@ pub fn check(doc: &DesignDocument) -> Vec<Violation> {
     out
 }
 
+fn in_range<T: PartialOrd + Copy + std::fmt::Display>(
+    out: &mut Vec<Violation>,
+    rule: u8,
+    id: &str,
+    what: &str,
+    value: T,
+    range: &std::ops::RangeInclusive<T>,
+) {
+    if !range.contains(&value) {
+        out.push(v(
+            rule,
+            id,
+            format!(
+                "{id}: {what} {value} is outside {} to {}",
+                range.start(),
+                range.end()
+            ),
+        ));
+    }
+}
+
+fn check_materials(doc: &DesignDocument, out: &mut Vec<Violation>) {
+    for (key, m) in &doc.materials {
+        if *key != m.id {
+            out.push(v(
+                12,
+                key,
+                format!("material stored as `{key}` calls itself `{}`", m.id),
+            ));
+        }
+        if BUILTIN_MATERIALS.iter().any(|(id, ..)| *id == key.as_str()) {
+            out.push(v(
+                12,
+                key,
+                format!("material {key} has the id of a built-in material"),
+            ));
+        }
+        if parse_color(&m.color).is_none() {
+            out.push(v(
+                12,
+                key,
+                format!("material {key}: colour `{}` is not #RRGGBB", m.color),
+            ));
+        }
+        let n = m.name.trim().chars().count();
+        if n == 0 || n > 60 {
+            out.push(v(
+                12,
+                key,
+                format!("material {key} needs a name of 1 to 60 characters"),
+            ));
+        }
+    }
+    for l in doc.room_labels.values() {
+        if let Some(f) = &l.floor
+            && doc.material_color(f).is_none()
+        {
+            out.push(v(
+                12,
+                &l.id,
+                format!(
+                    "the floor of room label {} is material {f}, which does not exist",
+                    l.id
+                ),
+            ));
+        }
+    }
+}
+
+/// Items: sizes in range, materials that exist, and a place on a wall that fits it and does not
+/// cover a door or window. Clashes between items and walls are checked in the engine, which knows
+/// the wall outlines.
+fn check_items(doc: &DesignDocument, out: &mut Vec<Violation>) {
+    for (key, it) in &doc.items {
+        let id = key.as_str();
+        if *key != it.id {
+            out.push(v(
+                10,
+                id,
+                format!("item stored as `{key}` calls itself `{}`", it.id),
+            ));
+        }
+        match &it.kind {
+            ItemKind::Cabinet(c) => {
+                let wr = if c.kind == CabinetKind::Filler {
+                    limits::FILLER_WIDTH
+                } else {
+                    limits::CABINET_WIDTH
+                };
+                in_range(out, 10, id, "width", c.width, &wr);
+                in_range(out, 10, id, "height", c.height, &limits::CABINET_HEIGHT);
+                in_range(out, 10, id, "depth", c.depth, &limits::CABINET_DEPTH);
+                in_range(out, 10, id, "plinth", c.plinth, &limits::PLINTH);
+                in_range(out, 10, id, "board thickness", c.board, &limits::BOARD);
+                in_range(out, 10, id, "back thickness", c.back, &limits::BACK);
+                in_range(out, 10, id, "doors", c.doors, &limits::COUNT);
+                in_range(out, 10, id, "drawers", c.drawers, &limits::COUNT);
+                in_range(out, 10, id, "shelves", c.shelves, &limits::COUNT);
+                if c.doors.saturating_add(c.drawers) > 8 {
+                    out.push(v(10, id, format!("{id}: at most 8 doors and drawers together")));
+                }
+                if c.kind != CabinetKind::Filler
+                    && (c.width < 2 * c.board + 50 || c.depth < c.back + 50 || c.height < 2 * c.board + 50)
+                {
+                    out.push(v(10, id, format!("{id} is too small for its boards")));
+                }
+                if c.kind == CabinetKind::Corner {
+                    if c.blind < 0 || c.width - c.blind < 250 {
+                        out.push(v(
+                            10,
+                            id,
+                            format!(
+                                "{id}: the blind part ({} mm) leaves less than 250 mm for the door",
+                                c.blind
+                            ),
+                        ));
+                    }
+                } else if c.blind != 0 {
+                    out.push(v(10, id, format!("{id}: only corner units have a blind part")));
+                }
+                if c.kind == CabinetKind::Wall && c.plinth != 0 {
+                    out.push(v(
+                        10,
+                        id,
+                        format!("{id}: wall units hang on the wall and have no plinth"),
+                    ));
+                }
+            }
+            ItemKind::Worktop(w) => {
+                in_range(out, 10, id, "length", w.length, &limits::WORKTOP_LENGTH);
+                in_range(out, 10, id, "depth", w.depth, &limits::WORKTOP_DEPTH);
+                in_range(out, 10, id, "thickness", w.thickness, &limits::WORKTOP_THICKNESS);
+            }
+            ItemKind::Furniture(f) => {
+                for (what, val) in [("width", f.width), ("depth", f.depth), ("height", f.height)] {
+                    in_range(out, 10, id, what, val, &limits::FURNITURE_SIZE);
+                }
+                if f.label.chars().count() > 60 {
+                    out.push(v(10, id, format!("{id}: labels are at most 60 characters")));
+                }
+            }
+        }
+        for m in it.materials() {
+            if doc.material_color(m).is_none() {
+                out.push(v(
+                    10,
+                    id,
+                    format!("{id} is made of material {m}, which does not exist"),
+                ));
+            }
+        }
+        match &it.mount {
+            Mount::Floor { rotation, .. } => {
+                if !(0..360).contains(rotation) {
+                    out.push(v(
+                        10,
+                        id,
+                        format!("{id}: rotation {rotation}° is outside 0 to 359"),
+                    ));
+                }
+            }
+            Mount::Wall {
+                wall_id,
+                offset,
+                elevation,
+                ..
+            } => {
+                let Some(w) = doc.walls.get(wall_id) else {
+                    out.push(v(
+                        10,
+                        id,
+                        format!("{id} is on wall {wall_id}, which does not exist"),
+                    ));
+                    continue;
+                };
+                in_range(
+                    out,
+                    10,
+                    id,
+                    "height above the floor",
+                    *elevation,
+                    &limits::ELEVATION,
+                );
+                let len = doc.wall_length(w);
+                let (s0, s1) = (*offset, *offset + it.width());
+                if s0 < 0 || s1 as f64 > len + 0.5 {
+                    out.push(v(
+                        10,
+                        id,
+                        format!(
+                            "{} {id} ({} mm) runs past the end of wall {wall_id} ({len:.0} mm)",
+                            it.word(),
+                            it.width()
+                        ),
+                    ));
+                }
+                let (z0, z1) = (*elevation, *elevation + it.height());
+                if z1 > w.height {
+                    out.push(v(
+                        10,
+                        id,
+                        format!(
+                            "{} {id} reaches {z1} mm, above wall {wall_id} ({} mm)",
+                            it.word(),
+                            w.height
+                        ),
+                    ));
+                }
+                for o in doc.openings.values().filter(|o| o.wall_id == *wall_id) {
+                    // Doubled, so the opening's half width stays a whole number.
+                    let (o0, o1) = (o.offset * 2 - o.width, o.offset * 2 + o.width);
+                    let (oz0, oz1) = (o.sill_height, o.sill_height + o.height);
+                    if 2 * s0 < o1 && o0 < 2 * s1 && z0 < oz1 && oz0 < z1 {
+                        let word = if o.kind == OpeningKind::Door {
+                            "door"
+                        } else {
+                            "window"
+                        };
+                        out.push(v(
+                            10,
+                            id,
+                            format!("{} {id} covers {word} {} on wall {wall_id}", it.word(), o.id),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_electrical(doc: &DesignDocument, out: &mut Vec<Violation>) {
+    for (key, e) in &doc.electrical {
+        let id = key.as_str();
+        if *key != e.id {
+            out.push(v(
+                11,
+                id,
+                format!("point stored as `{key}` calls itself `{}`", e.id),
+            ));
+        }
+        if e.kind.on_ceiling() != matches!(e.mount, ElectricalMount::Ceiling { .. }) {
+            let place = if e.kind.on_ceiling() {
+                "the ceiling"
+            } else {
+                "a wall"
+            };
+            out.push(v(11, id, format!("{id}: a {} goes on {place}", e.kind.word())));
+        }
+        if e.circuit.chars().count() > 30 {
+            out.push(v(
+                11,
+                id,
+                format!("{id}: circuit names are at most 30 characters"),
+            ));
+        }
+        if let ElectricalMount::Wall {
+            wall_id,
+            offset,
+            height,
+            ..
+        } = &e.mount
+        {
+            let Some(w) = doc.walls.get(wall_id) else {
+                out.push(v(
+                    11,
+                    id,
+                    format!("{id} is on wall {wall_id}, which does not exist"),
+                ));
+                continue;
+            };
+            let len = doc.wall_length(w);
+            if *offset < 0 || *offset as f64 > len + 0.5 || *height < 0 || *height > w.height {
+                out.push(v(
+                    11,
+                    id,
+                    format!("{} {id} is not on wall {wall_id}", e.kind.word()),
+                ));
+            }
+        }
+        if !e.controls.is_empty() && e.kind != crate::ElectricalKind::Switch {
+            out.push(v(13, id, format!("{id}: only switches control lights")));
+        }
+        for c in &e.controls {
+            let ok = doc.electrical.get(c).is_some_and(|l| l.kind.on_ceiling());
+            if !ok {
+                out.push(v(
+                    13,
+                    id,
+                    format!("switch {id} controls {c}, which is not a light"),
+                ));
+            }
+        }
+    }
+}
+
 /// Makes a damaged document consistent: sizes out of range are clamped, and anything else that
 /// breaks a rule is removed. Returns one sentence per fix, for the warning shown on open.
 pub fn repair(doc: &mut DesignDocument) -> Vec<String> {
@@ -271,8 +573,34 @@ pub fn repair(doc: &mut DesignDocument) -> Vec<String> {
         } else if doc.walls.contains_key(id) {
             doc.walls.remove(id);
             doc.openings.retain(|_, o| o.wall_id != id);
+            doc.items.retain(|_, i| i.on_wall().is_none_or(|(w, ..)| w != id));
+            doc.electrical
+                .retain(|_, e| e.on_wall().is_none_or(|(w, ..)| w != id));
         } else if doc.openings.contains_key(id) {
             doc.openings.remove(id);
+        } else if first.rule == 13 {
+            // A switch pointing at something that is not a light: drop just those links.
+            let lights: BTreeSet<String> = doc
+                .electrical
+                .values()
+                .filter(|e| e.kind.on_ceiling())
+                .map(|e| e.id.clone())
+                .collect();
+            if let Some(e) = doc.electrical.get_mut(id) {
+                if e.kind == crate::ElectricalKind::Switch {
+                    e.controls.retain(|c| lights.contains(c));
+                } else {
+                    e.controls.clear();
+                }
+            }
+        } else if doc.items.contains_key(id) {
+            doc.items.remove(id);
+        } else if doc.electrical.contains_key(id) {
+            doc.electrical.remove(id);
+        } else if doc.materials.contains_key(id) {
+            doc.materials.remove(id);
+        } else if let Some(l) = doc.room_labels.get_mut(id) {
+            l.floor = None;
         } else {
             doc.vertices.remove(id);
         }

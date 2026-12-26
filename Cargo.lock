@@ -2568,6 +2568,7 @@ version = "0.1.0"
 dependencies = [
  "pw-doc",
  "pw-geom",
+ "pw-parametric",
  "pw-topology",
 ]
 
@@ -2579,6 +2580,8 @@ dependencies = [
  "pw-doc",
  "pw-drawings",
  "pw-geom",
+ "pw-mesh",
+ "pw-parametric",
  "pw-topology",
  "serde_json",
 ]
@@ -2597,8 +2600,17 @@ dependencies = [
  "glam",
  "pw-doc",
  "pw-geom",
+ "pw-parametric",
  "pw-topology",
  "serde_json",
+]
+
+[[package]]
+name = "pw-parametric"
+version = "0.1.0"
+dependencies = [
+ "pw-doc",
+ "pw-geom",
 ]
 
 [[package]]

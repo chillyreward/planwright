@@ -10,7 +10,10 @@ pub fn next_id(doc: &DesignDocument, prefix: &str) -> String {
         .keys()
         .chain(doc.walls.keys())
         .chain(doc.openings.keys())
-        .chain(doc.room_labels.keys());
+        .chain(doc.room_labels.keys())
+        .chain(doc.items.keys())
+        .chain(doc.electrical.keys())
+        .chain(doc.materials.keys());
     let max = keys
         .filter_map(|k| k.strip_prefix(prefix))
         .filter_map(|n| n.parse::<u64>().ok())

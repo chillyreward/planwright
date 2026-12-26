@@ -17,6 +17,7 @@ use pw_doc::{DesignDocument, End, OpeningKind, Side};
 use pw_geom::{Vec2, triangulate};
 use pw_topology::Room;
 use pw_topology::outline::{WallOutline, wall_outlines};
+use pw_topology::placement::{electrical_position, item_frame};
 
 /// What a surface is made of. Each one is drawn in its own colour; glass is see-through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,6 +31,11 @@ pub enum Material {
     DoorLeaf,
     WindowFrame,
     Glass,
+    /// Cabinets, worktops, furniture and finished floors: the colour of the material the designer
+    /// chose (sRGB).
+    Paint([u8; 3]),
+    /// Handles, switch plates and light fittings.
+    Fitting,
 }
 
 impl Material {
@@ -213,7 +219,14 @@ pub fn build_scene(doc: &DesignDocument, rooms: &[Room], opts: SceneOptions) -> 
     }
     for r in rooms {
         let floor: Vec<Vec3> = r.floor.iter().map(|p| w(*p, 0.0)).collect();
-        scene.part(Material::Floor).polygon(&floor, Vec3::Y);
+        let finish = r
+            .label_id
+            .as_ref()
+            .and_then(|id| doc.room_labels.get(id))
+            .and_then(|l| l.floor.as_deref())
+            .and_then(|m| doc.material_color(m));
+        let m = finish.map_or(Material::Floor, Material::Paint);
+        scene.part(m).polygon(&floor, Vec3::Y);
         if opts.ceilings {
             let h = r
                 .walls
@@ -224,6 +237,15 @@ pub fn build_scene(doc: &DesignDocument, rooms: &[Room], opts: SceneOptions) -> 
                 .unwrap_or(doc.meta.default_wall_height) as f64;
             let ceil: Vec<Vec3> = r.floor.iter().map(|p| w(*p, h)).collect();
             scene.part(Material::Ceiling).polygon(&ceil, Vec3::NEG_Y);
+        }
+    }
+    for item in doc.items.values() {
+        add_item(&mut scene, doc, item);
+    }
+    for e in doc.electrical.values() {
+        // Lights hang from ceilings; without ceilings (the doll's-house view) they would float.
+        if opts.ceilings || !e.kind.on_ceiling() {
+            add_electrical(&mut scene, doc, rooms, e);
         }
     }
     let mut lo = Vec3::splat(f32::INFINITY);
@@ -239,6 +261,95 @@ pub fn build_scene(doc: &DesignDocument, rooms: &[Room], opts: SceneOptions) -> 
         scene.max = hi;
     }
     scene
+}
+
+/// A cabinet, worktop or piece of furniture: every panel as a box in its material's colour, and a
+/// handle on each door and drawer front.
+fn add_item(scene: &mut Scene, doc: &DesignDocument, item: &pw_doc::Item) {
+    let Some(f) = item_frame(doc, item) else { return };
+    for part in pw_parametric::parts(item) {
+        let [x0, y0, z0] = part.min.map(|v| v as f64);
+        let [x1, y1, z1] = part.max.map(|v| v as f64);
+        let rgb = doc.material_color(&part.material).unwrap_or([0x99, 0x99, 0x99]);
+        scene
+            .part(Material::Paint(rgb))
+            .prism(f.rect(x0, y0, x1, y1), f.z0 + z0, f.z0 + z1);
+        // Handles: 128 mm bars, 12 mm square, 30 mm in from the opening edge of a door and
+        // centred near the top of a drawer front.
+        let (hy0, hy1) = (y1, y1 + 25.0);
+        match part.front {
+            Some(pw_parametric::FrontKind::Door { hinge }) => {
+                let x = if hinge == End::A { x1 - 42.0 } else { x0 + 30.0 };
+                // Base units have handles near the top, wall units near the bottom.
+                let mid = if f.z0 > 1000.0 { z0 + 40.0 } else { z1 - 168.0 };
+                scene.part(Material::Fitting).prism(
+                    f.rect(x, hy0, x + 12.0, hy1),
+                    f.z0 + mid,
+                    f.z0 + mid + 128.0,
+                );
+            }
+            Some(pw_parametric::FrontKind::Drawer) => {
+                let xm = (x0 + x1) / 2.0;
+                let z = z1 - 45.0;
+                scene.part(Material::Fitting).prism(
+                    f.rect(xm - 64.0, hy0, xm + 64.0, hy1),
+                    f.z0 + z - 12.0,
+                    f.z0 + z,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Sockets and switches as plates on the wall face; lights as discs under the ceiling.
+fn add_electrical(scene: &mut Scene, doc: &DesignDocument, rooms: &[Room], e: &pw_doc::ElectricalPoint) {
+    let Some((p, height, facing)) = electrical_position(doc, e) else {
+        return;
+    };
+    match (height, facing) {
+        (Some(h), Some(n)) => {
+            let along = Vec2::new(-n.y, n.x);
+            let half_w = match e.kind {
+                pw_doc::ElectricalKind::DoubleSocket => 73.0,
+                pw_doc::ElectricalKind::CookerUnit => 73.0,
+                _ => 43.0,
+            };
+            let q = [
+                p - along * half_w,
+                p + along * half_w,
+                p + along * half_w + n * 10.0,
+                p - along * half_w + n * 10.0,
+            ];
+            scene.part(Material::Fitting).prism(q, h - 43.0, h + 43.0);
+        }
+        _ => {
+            // Under the lowest wall of the room the light is in (or the default height).
+            let ceiling = pw_topology::room_at(rooms, p)
+                .and_then(|r| {
+                    r.walls
+                        .iter()
+                        .filter_map(|id| doc.walls.get(id))
+                        .map(|wl| wl.height)
+                        .min()
+                })
+                .unwrap_or(doc.meta.default_wall_height) as f64;
+            let r = if e.kind == pw_doc::ElectricalKind::Spotlight {
+                45.0
+            } else {
+                150.0
+            };
+            let q = [
+                p + Vec2::new(-r, -r),
+                p + Vec2::new(r, -r),
+                p + Vec2::new(r, r),
+                p + Vec2::new(-r, r),
+            ];
+            scene
+                .part(Material::Paint([0xF4, 0xF2, 0xEE]))
+                .prism(q, ceiling - 60.0, ceiling - 1.0);
+        }
+    }
 }
 
 fn wall(scene: &mut Scene, doc: &DesignDocument, o: &WallOutline, opts: SceneOptions) {

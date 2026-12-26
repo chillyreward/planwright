@@ -10,12 +10,17 @@ use pw_geom::{Mm, PointMm};
 
 mod ids;
 mod invariants;
+pub mod items;
 pub use ids::next_id;
 pub use invariants::{Violation, check, repair};
+pub use items::{
+    BUILTIN_MATERIALS, Cabinet, CabinetKind, ElectricalKind, ElectricalMount, ElectricalPoint, Furniture,
+    FurnitureKind, Item, ItemKind, MaterialDef, MaterialUse, Mount, Worktop, parse_color,
+};
 use serde::{Deserialize, Serialize};
 
 /// The schema version this build writes. Older documents are migrated on load; newer ones are refused.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Allowed ranges, shared by the commands and the invariant check.
 pub const WALL_THICKNESS: std::ops::RangeInclusive<Mm> = 50..=600;
@@ -36,10 +41,15 @@ pub struct DesignDocument {
     /// Room names, placed at a point inside the room they name (schema 2).
     #[serde(default)]
     pub room_labels: BTreeMap<String, RoomLabel>,
-    /// Reserved for stage 4 (cabinets and furniture). Must stay empty until then.
-    pub items: Vec<serde_json::Value>,
-    /// Reserved for stage 5 (electrical layer). Must stay empty until then.
-    pub electrical: Vec<serde_json::Value>,
+    /// Cabinets, worktops and furniture (schema 3).
+    #[serde(default)]
+    pub items: BTreeMap<String, Item>,
+    /// Sockets, switches and lights (schema 3).
+    #[serde(default)]
+    pub electrical: BTreeMap<String, ElectricalPoint>,
+    /// Materials added to this design, beside the built-in ones (schema 3).
+    #[serde(default)]
+    pub materials: BTreeMap<String, MaterialDef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +97,11 @@ pub struct RoomLabel {
     pub id: String,
     pub x: Mm,
     pub y: Mm,
+    /// May be empty when the label only carries a floor finish.
     pub name: String,
+    /// The floor material of the room this label sits in (schema 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,8 +157,9 @@ impl DesignDocument {
             walls: BTreeMap::new(),
             openings: BTreeMap::new(),
             room_labels: BTreeMap::new(),
-            items: Vec::new(),
-            electrical: Vec::new(),
+            items: BTreeMap::new(),
+            electrical: BTreeMap::new(),
+            materials: BTreeMap::new(),
         }
     }
 
@@ -181,6 +196,9 @@ impl DesignDocument {
         if version == 1 {
             migrate_v1_to_v2(&mut v);
         }
+        if version <= 2 {
+            migrate_v2_to_v3(&mut v);
+        }
         serde_json::from_value(v).map_err(|e| DocError::Read(e.to_string()))
     }
 
@@ -207,6 +225,61 @@ fn migrate_v1_to_v2(v: &mut serde_json::Value) {
     if let Some(o) = v.as_object_mut() {
         o.entry("roomLabels").or_insert_with(|| serde_json::json!({}));
         o.insert("schemaVersion".into(), serde_json::json!(2));
+    }
+}
+
+/// Schema 3 turned the reserved `items` and `electrical` lists into maps by id and added
+/// `materials`. Before schema 3 both lists had to be empty, so nothing is lost.
+fn migrate_v2_to_v3(v: &mut serde_json::Value) {
+    if let Some(o) = v.as_object_mut() {
+        for key in ["items", "electrical", "materials"] {
+            let empty_list = o
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(Vec::is_empty);
+            if empty_list || !o.contains_key(key) {
+                o.insert(key.into(), serde_json::json!({}));
+            }
+        }
+        o.insert("schemaVersion".into(), serde_json::json!(3));
+    }
+}
+
+impl DesignDocument {
+    /// The colour of a material: one added to this design, or a built-in one.
+    pub fn material_color(&self, id: &str) -> Option<[u8; 3]> {
+        if let Some(m) = self.materials.get(id) {
+            return parse_color(&m.color);
+        }
+        BUILTIN_MATERIALS
+            .iter()
+            .find(|(bid, ..)| *bid == id)
+            .and_then(|(_, _, _, c)| parse_color(c))
+    }
+
+    /// A material's name, for drawings and lists.
+    pub fn material_name(&self, id: &str) -> Option<String> {
+        if let Some(m) = self.materials.get(id) {
+            return Some(m.name.clone());
+        }
+        BUILTIN_MATERIALS
+            .iter()
+            .find(|(bid, ..)| *bid == id)
+            .map(|(_, n, ..)| (*n).to_owned())
+    }
+
+    /// Every material (built-in first, then this design's), as `(id, name, use)`.
+    pub fn all_materials(&self) -> Vec<(String, String, MaterialUse)> {
+        let mut out: Vec<(String, String, MaterialUse)> = BUILTIN_MATERIALS
+            .iter()
+            .map(|(id, n, u, _)| ((*id).to_owned(), (*n).to_owned(), *u))
+            .collect();
+        out.extend(
+            self.materials
+                .values()
+                .map(|m| (m.id.clone(), m.name.clone(), m.used_for)),
+        );
+        out
     }
 }
 
@@ -274,7 +347,7 @@ mod tests {
         let text = DesignDocument::new()
             .to_json()
             .unwrap()
-            .replace("\"schemaVersion\": 2", "\"schemaVersion\": 99");
+            .replace("\"schemaVersion\": 3", "\"schemaVersion\": 99");
         assert!(matches!(
             DesignDocument::from_json(&text),
             Err(DocError::TooNew { .. })
@@ -293,6 +366,60 @@ mod tests {
         let doc = DesignDocument::from_json(v1).unwrap();
         assert_eq!(doc.schema_version, SCHEMA_VERSION);
         assert!(doc.room_labels.is_empty());
+        assert!(doc.items.is_empty() && doc.electrical.is_empty() && doc.materials.is_empty());
+    }
+
+    #[test]
+    fn a_schema_2_file_opens_with_empty_items_and_electrical() {
+        let v2 = r#"{"schemaVersion":2,"units":"mm","meta":{"gridSize":100,"defaultWallThickness":200,
+            "defaultWallHeight":2700},"vertices":{},"walls":{},"openings":{},"roomLabels":{},
+            "items":[],"electrical":[]}"#;
+        let doc = DesignDocument::from_json(v2).unwrap();
+        assert_eq!(doc.schema_version, 3);
+        assert!(doc.items.is_empty());
+        let again = DesignDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        assert_eq!(again, doc);
+    }
+
+    #[test]
+    fn cabinets_and_sockets_survive_a_save() {
+        let mut doc = DesignDocument::new();
+        doc.items.insert(
+            "i1".into(),
+            Item {
+                id: "i1".into(),
+                kind: ItemKind::Cabinet(Cabinet::standard(CabinetKind::Base, 600)),
+                mount: Mount::Wall {
+                    wall_id: "w1".into(),
+                    side: Side::Positive,
+                    offset: 100,
+                    elevation: 0,
+                },
+            },
+        );
+        doc.electrical.insert(
+            "e1".into(),
+            ElectricalPoint {
+                id: "e1".into(),
+                kind: ElectricalKind::Light,
+                mount: ElectricalMount::Ceiling { x: 10, y: 20 },
+                circuit: "C1".into(),
+                controls: vec![],
+            },
+        );
+        let text = doc.to_json().unwrap();
+        assert!(text.contains("\"type\": \"cabinet\""), "{text}");
+        assert_eq!(DesignDocument::from_json(&text).unwrap(), doc);
+    }
+
+    #[test]
+    fn built_in_materials_have_colours() {
+        let d = DesignDocument::new();
+        for (id, ..) in BUILTIN_MATERIALS {
+            assert!(d.material_color(id).is_some(), "{id}");
+        }
+        assert_eq!(parse_color("#C44608"), Some([0xC4, 0x46, 0x08]));
+        assert_eq!(parse_color("C44608"), None);
     }
 
     #[test]

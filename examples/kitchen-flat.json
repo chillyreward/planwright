@@ -1,0 +1,596 @@
+{
+ "about": "Example: the two-bedroom flat with an L-shaped kitchen, furniture, floor finishes and an electrical layout. Sizes and circuits are illustrative, not a real client's.",
+ "steps": [
+  {
+   "cmd": "doc.setDefaults",
+   "params": {
+    "thickness": 100,
+    "height": 2700
+   }
+  },
+  {
+   "cmd": "wall.addChain",
+   "params": {
+    "points": [
+     [
+      0,
+      0
+     ],
+     [
+      10000,
+      0
+     ],
+     [
+      10000,
+      7400
+     ],
+     [
+      0,
+      7400
+     ]
+    ],
+    "closed": true,
+    "thickness": 200
+   }
+  },
+  {
+   "cmd": "wall.add",
+   "params": {
+    "from": [
+     5600,
+     0
+    ],
+    "to": [
+     5600,
+     7400
+    ]
+   }
+  },
+  {
+   "cmd": "wall.add",
+   "params": {
+    "from": [
+     5600,
+     3800
+    ],
+    "to": [
+     10000,
+     3800
+    ]
+   }
+  },
+  {
+   "cmd": "wall.add",
+   "params": {
+    "from": [
+     0,
+     4600
+    ],
+    "to": [
+     2400,
+     4600
+    ]
+   }
+  },
+  {
+   "cmd": "wall.add",
+   "params": {
+    "from": [
+     2400,
+     4600
+    ],
+    "to": [
+     2400,
+     7400
+    ]
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "door",
+    "at": [
+     4000,
+     7400
+    ],
+    "width": 900,
+    "swingToward": [
+     4000,
+     6000
+    ]
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "door",
+    "at": [
+     5600,
+     3000
+    ],
+    "swingToward": [
+     7000,
+     3000
+    ]
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "door",
+    "at": [
+     5600,
+     4500
+    ],
+    "swingToward": [
+     7000,
+     4500
+    ]
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "door",
+    "at": [
+     2400,
+     5400
+    ],
+    "width": 700,
+    "swingToward": [
+     1000,
+     5400
+    ]
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "window",
+    "at": [
+     2800,
+     0
+    ],
+    "width": 1800
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "window",
+    "at": [
+     10000,
+     1900
+    ],
+    "width": 1500
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "window",
+    "at": [
+     10000,
+     5600
+    ],
+    "width": 1500
+   }
+  },
+  {
+   "cmd": "opening.add",
+   "params": {
+    "kind": "window",
+    "at": [
+     0,
+     6000
+    ],
+    "width": 600,
+    "height": 600,
+    "sillHeight": 1500
+   }
+  },
+  {
+   "cmd": "room.name",
+   "params": {
+    "at": [
+     2800,
+     2300
+    ],
+    "name": "Living and kitchen"
+   }
+  },
+  {
+   "cmd": "room.name",
+   "params": {
+    "at": [
+     7800,
+     1900
+    ],
+    "name": "Bedroom 1"
+   }
+  },
+  {
+   "cmd": "room.name",
+   "params": {
+    "at": [
+     7800,
+     5600
+    ],
+    "name": "Bedroom 2"
+   }
+  },
+  {
+   "cmd": "room.name",
+   "params": {
+    "at": [
+     1200,
+     6000
+    ],
+    "name": "Bathroom"
+   }
+  },
+  {
+   "cmd": "room.setFloor",
+   "params": {
+    "at": [
+     2800,
+     2300
+    ],
+    "material": "oak-floor"
+   }
+  },
+  {
+   "cmd": "room.setFloor",
+   "params": {
+    "at": [
+     7800,
+     1900
+    ],
+    "material": "oak-floor"
+   }
+  },
+  {
+   "cmd": "room.setFloor",
+   "params": {
+    "at": [
+     7800,
+     5600
+    ],
+    "material": "oak-floor"
+   }
+  },
+  {
+   "cmd": "room.setFloor",
+   "params": {
+    "at": [
+     1200,
+     6000
+    ],
+    "material": "grey-tile"
+   }
+  },
+  {
+   "cmd": "material.add",
+   "params": {
+    "name": "Client sage",
+    "usedFor": "board",
+    "color": "#8FA088"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "corner",
+    "wall": "w1",
+    "side": "positive",
+    "offset": 100,
+    "width": 1000,
+    "blindEnd": "a",
+    "frontMaterial": "m1"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "base",
+    "wall": "w1",
+    "side": "positive",
+    "offset": 1100,
+    "drawers": 3,
+    "doors": 0,
+    "frontMaterial": "m1"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "tall",
+    "wall": "w11",
+    "side": "positive",
+    "offset": 50,
+    "frontMaterial": "m1"
+   }
+  },
+  {
+   "cmd": "run.fill",
+   "params": {
+    "wall": "w11",
+    "side": "positive",
+    "row": "base",
+    "from": 650,
+    "to": 3920,
+    "frontMaterial": "m1"
+   }
+  },
+  {
+   "cmd": "run.fill",
+   "params": {
+    "wall": "w11",
+    "side": "positive",
+    "row": "wall",
+    "from": 650,
+    "to": 4500,
+    "frontMaterial": "m1"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "wall",
+    "wall": "w1",
+    "side": "positive",
+    "offset": 1100,
+    "frontMaterial": "m1"
+   }
+  },
+  {
+   "cmd": "worktop.fit",
+   "params": {
+    "wall": "w1",
+    "side": "positive",
+    "material": "oak-block"
+   }
+  },
+  {
+   "cmd": "worktop.fit",
+   "params": {
+    "wall": "w11",
+    "side": "positive",
+    "material": "oak-block"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "sofa",
+    "at": [
+     3600,
+     3900
+    ],
+    "rotation": 180,
+    "material": "charcoal-fabric"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "table",
+    "at": [
+     3700,
+     1500
+    ],
+    "width": 1400,
+    "depth": 800
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "chair",
+    "at": [
+     3300,
+     950
+    ]
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "chair",
+    "at": [
+     4100,
+     950
+    ]
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "chair",
+    "at": [
+     3300,
+     2050
+    ],
+    "rotation": 180
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "chair",
+    "at": [
+     4100,
+     2050
+    ],
+    "rotation": 180
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "bed",
+    "at": [
+     7800,
+     1200
+    ],
+    "material": "linen"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "bed",
+    "at": [
+     7800,
+     6300
+    ],
+    "rotation": 180,
+    "material": "linen"
+   }
+  },
+  {
+   "cmd": "item.add",
+   "params": {
+    "kind": "wardrobe",
+    "at": [
+     9500,
+     2900
+    ],
+    "rotation": 270
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "doubleSocket",
+    "wall": "w11",
+    "side": "positive",
+    "offset": 1300,
+    "height": 1100,
+    "circuit": "C1 kitchen"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "doubleSocket",
+    "wall": "w11",
+    "side": "positive",
+    "offset": 2600,
+    "height": 1100,
+    "circuit": "C1 kitchen"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "cookerUnit",
+    "wall": "w11",
+    "side": "positive",
+    "offset": 3400,
+    "height": 1100,
+    "circuit": "C2 cooker"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "doubleSocket",
+    "wall": "w1",
+    "side": "positive",
+    "offset": 1400,
+    "height": 1100,
+    "circuit": "C1 kitchen"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "doubleSocket",
+    "at": [
+     5500,
+     3900
+    ],
+    "circuit": "C3 sockets"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "socket",
+    "at": [
+     7000,
+     250
+    ],
+    "circuit": "C3 sockets"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "switch",
+    "at": [
+     4400,
+     7250
+    ],
+    "circuit": "C4 lights"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "light",
+    "at": [
+     3700,
+     1500
+    ],
+    "circuit": "C4 lights"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "light",
+    "at": [
+     3600,
+     4200
+    ],
+    "circuit": "C4 lights"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "spotlight",
+    "at": [
+     1400,
+     1200
+    ],
+    "circuit": "C4 lights"
+   }
+  },
+  {
+   "cmd": "electrical.add",
+   "params": {
+    "kind": "spotlight",
+    "at": [
+     1400,
+     2600
+    ],
+    "circuit": "C4 lights"
+   }
+  },
+  {
+   "cmd": "electrical.link",
+   "params": {
+    "switch": "e7",
+    "lights": [
+     "e8",
+     "e9",
+     "e10",
+     "e11"
+    ]
+   }
+  }
+ ]
+}

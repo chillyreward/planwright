@@ -10,10 +10,14 @@ use pw_doc::DesignDocument;
 use serde_json::{Value, json};
 
 mod cmds;
+mod elec;
+mod items;
 mod params;
 mod registry;
 pub mod snap;
 pub use cmds::opening_defaults;
+pub use elec::kind_id as electrical_kind_id;
+pub use items::{FILL_WIDTHS, WALL_UNIT_ELEVATION, cabinet_kind_id, choose_widths, furniture_kind_id};
 pub use registry::{COMMANDS, CommandSpec};
 
 /// One open design with its undo history.
@@ -31,6 +35,16 @@ pub struct Session {
     warnings: Vec<String>,
     /// Set while a batch runs: commands inside it do not push their own undo steps.
     in_batch: bool,
+}
+
+/// Everything that makes a design inconsistent: the document invariants, then anything that runs
+/// into a wall or another item (which needs the wall outlines, so it lives here, not in `pw-doc`).
+pub fn problems(doc: &DesignDocument) -> Vec<String> {
+    let mut out: Vec<String> = pw_doc::check(doc).into_iter().map(|v| v.message).collect();
+    if out.is_empty() {
+        out.extend(pw_topology::placement::clashes(doc));
+    }
+    out
 }
 
 /// Undo history is capped so a long session cannot exhaust memory.
@@ -124,11 +138,10 @@ impl Session {
             return (spec.run)(self, params);
         }
         let before = self.doc.clone();
-        let result =
-            (spec.run)(self, params).and_then(|v| match pw_doc::check(&self.doc).into_iter().next() {
-                None => Ok(v),
-                Some(broken) => Err(CmdError::Refused(broken.message)),
-            });
+        let result = (spec.run)(self, params).and_then(|v| match problems(&self.doc).into_iter().next() {
+            None => Ok(v),
+            Some(broken) => Err(CmdError::Refused(broken)),
+        });
         match result {
             Ok(v) => {
                 if self.doc != before {
