@@ -42,7 +42,7 @@ impl Decoded {
     pub fn average(&self) -> [u8; 3] {
         let mut acc = [0u64; 3];
         let n = (self.rgba.len() / 4).max(1) as u64;
-        for px in self.rgba.chunks_exact(4) {
+        for px in self.rgba.as_chunks::<4>().0 {
             for k in 0..3 {
                 acc[k] += u64::from(px[k]);
             }
@@ -136,12 +136,16 @@ fn decode_png(bytes: &[u8]) -> Result<Decoded, String> {
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf[..px * 4].to_vec(),
         png::ColorType::Rgb => buf[..px * 3]
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
         png::ColorType::Grayscale => buf[..px].iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::GrayscaleAlpha => buf[..px * 2]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
         png::ColorType::Indexed => return Err("the PNG's palette could not be expanded".into()),
