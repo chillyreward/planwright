@@ -1,6 +1,8 @@
 //! Stage 5 checkpoint, headless: the example flat with its kitchen and electrical layout exports a
 //! drawing set (plan, electrical layout, elevations) as PDF and DXF, and a 3D model as glTF.
 
+#![allow(clippy::unwrap_used, clippy::panic)] // test helpers outside #[test] functions
+
 use pw_engine::Session;
 use serde_json::{Value, json};
 

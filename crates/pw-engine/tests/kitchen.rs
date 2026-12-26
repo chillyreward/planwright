@@ -1,6 +1,8 @@
 //! Stage 4 and 5 behaviour through commands: cabinets, runs, worktops, furniture, floors and the
 //! electrical layer, the way the editor, the CLI and agents drive them.
 
+#![allow(clippy::unwrap_used, clippy::panic)] // test helpers outside #[test] functions
+
 use pw_doc::{ItemKind, Mount, Side};
 use pw_engine::Session;
 use pw_topology::placement::item_frame;
