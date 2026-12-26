@@ -726,6 +726,10 @@ pub fn material_add(s: &mut Session, p: &Value) -> R {
     if parse_color(&color).is_none() {
         return refuse(format!("`color` must be #RRGGBB, not {color}"));
     }
+    let texture = match p.get("texture") {
+        None | Some(Value::Null) => None,
+        Some(t) => Some(texture_param(t)?),
+    };
     let id = next_id(s.document(), "m");
     s.doc_mut().materials.insert(
         id.clone(),
@@ -734,9 +738,42 @@ pub fn material_add(s: &mut Session, p: &Value) -> R {
             name,
             used_for,
             color,
+            texture,
         },
     );
     Ok(json!({ "material": id }))
+}
+
+/// A texture from a command: `{ "image": data URL or base64 | "file": path, "size": [w, h] }`.
+/// A file is read here (desktop and CLI); the browser passes the picture's data URL.
+fn texture_param(t: &Value) -> Result<pw_doc::texture::TextureDef, CmdError> {
+    let size = t
+        .get("size")
+        .and_then(Value::as_array)
+        .and_then(|a| Some([a.first()?.as_i64()?, a.get(1)?.as_i64()?]))
+        .ok_or_else(|| {
+            CmdError::Refused("a texture needs `size`: [width, height] in mm of one tile".into())
+        })?;
+    let image = if let Some(path) = t.get("file").and_then(Value::as_str) {
+        let bytes =
+            std::fs::read(path).map_err(|e| CmdError::Refused(format!("could not read {path}: {e}")))?;
+        pw_doc::texture::data_url(&bytes).map_err(CmdError::Refused)?
+    } else {
+        let raw = t.get("image").and_then(Value::as_str).ok_or_else(|| {
+            CmdError::Refused("a texture needs `image` (a data URL) or `file` (a path)".into())
+        })?;
+        if raw.starts_with("data:") {
+            raw.to_owned()
+        } else {
+            let bytes = pw_doc::texture::base64_decode(raw).map_err(CmdError::Refused)?;
+            pw_doc::texture::data_url(&bytes).map_err(CmdError::Refused)?
+        }
+    };
+    let def = pw_doc::texture::TextureDef { image, size };
+    if let Some(why) = pw_doc::texture::problem(&def) {
+        return Err(CmdError::Refused(why));
+    }
+    Ok(def)
 }
 
 pub fn material_update(s: &mut Session, p: &Value) -> R {
@@ -751,6 +788,30 @@ pub fn material_update(s: &mut Session, p: &Value) -> R {
     }
     if let Some(c) = params::opt_str(p, "color") {
         m.color = c.trim().to_uppercase();
+    }
+    match p.get("texture") {
+        None => {}
+        Some(Value::Null) => m.texture = None,
+        Some(t) if t.get("image").is_none() && t.get("file").is_none() => {
+            // A new tile size for the picture it already has.
+            let Some(old) = m.texture.clone() else {
+                return refuse(format!("{id} has no texture yet; give `image` or `file`"));
+            };
+            let mut with_image = t.clone();
+            with_image["image"] = json!(old.image);
+            m.texture = Some(texture_param(&with_image)?);
+        }
+        Some(t) => {
+            let def = texture_param(t)?;
+            // A picture without a colour of its own is drawn in its average colour on plans.
+            if params::opt_str(p, "color").is_none()
+                && let Ok(d) = pw_doc::texture::decode(&def.image)
+            {
+                let [r, g, b] = d.average();
+                m.color = format!("#{r:02X}{g:02X}{b:02X}");
+            }
+            m.texture = Some(def);
+        }
     }
     s.doc_mut().materials.insert(id.clone(), m);
     Ok(json!({ "material": id }))

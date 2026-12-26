@@ -4,7 +4,9 @@
 use pw_doc::{DesignDocument, ElectricalKind};
 use pw_topology::Room;
 
-use crate::{PlanOptions, Shape, electrical_code, elevation, elevation_faces, plan};
+use crate::{
+    PlanOptions, Shape, cabinet_sections, electrical_code, elevation, elevation_faces, plan, sections_sheet,
+};
 
 #[derive(Clone, Debug)]
 pub struct Sheet {
@@ -86,9 +88,31 @@ pub fn drawing_set(doc: &DesignDocument, rooms: &[Room]) -> Vec<Sheet> {
                     "Dimensions in millimetres; heights from the finished floor.".into(),
                     "Dashed lines on doors meet at the hinge side.".into(),
                     "Electrical points: h = height to their centre.".into(),
+                    "Faint outlines: cabinets and furniture in front of the wall.".into(),
                 ],
             });
         }
+    }
+    let sections = cabinet_sections(doc);
+    // Three to a sheet keeps them at 1:20 or larger on A3.
+    let pages = sections.chunks(3).count();
+    for (k, chunk) in sections.chunks(3).enumerate() {
+        sheets.push(Sheet {
+            title: if pages > 1 {
+                format!("Cabinet sections {} of {pages}", k + 1)
+            } else {
+                "Cabinet sections".into()
+            },
+            subtitle: "Cut through the front, wall on the left".into(),
+            shapes: sections_sheet(chunk),
+            notes: vec![
+                "Solid: boards cut by the section.".into(),
+                "Thin outlines: boards beyond the cut.".into(),
+                "Fronts stand 2 mm off the carcass.".into(),
+                "Dimensions in millimetres from the floor.".into(),
+                "Unit ids under each title.".into(),
+            ],
+        });
     }
     sheets
 }

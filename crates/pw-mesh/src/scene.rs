@@ -11,6 +11,7 @@
 //! triangle is wound counter-clockwise when seen from the side its normal points to.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use glam::Vec3;
 use pw_doc::{DesignDocument, End, OpeningKind, Side};
@@ -34,6 +35,9 @@ pub enum Material {
     /// Cabinets, worktops, furniture and finished floors: the colour of the material the designer
     /// chose (sRGB).
     Paint([u8; 3]),
+    /// A material with a picture you supplied: index into [`Scene::textures`]. Its triangles carry
+    /// texture coordinates in tiles.
+    Texture(u16),
     /// Handles, switch plates and light fittings.
     Fitting,
 }
@@ -55,11 +59,14 @@ impl Material {
     }
 }
 
-/// Triangles of one material, each vertex with the normal of its face.
+/// Triangles of one material, each vertex with the normal of its face and texture coordinates.
+/// Untextured meshes carry coordinates too (world metres, projected on the face's main plane);
+/// textured ones carry them in tiles of their picture.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
+    pub uvs: Vec<glam::Vec2>,
     pub indices: Vec<u32>,
 }
 
@@ -111,6 +118,7 @@ impl Mesh {
         let base = self.positions.len() as u32;
         self.positions.extend([a, b, c]);
         self.normals.extend([normal; 3]);
+        self.uvs.extend([a, b, c].map(|p| world_uv(p, normal)));
         self.indices.extend([base, base + 1, base + 2]);
     }
 
@@ -141,6 +149,31 @@ fn plane_axes(n: Vec3) -> (Vec3, Vec3) {
     let u = helper.cross(n).normalize_or_zero();
     let v = n.cross(u);
     (u, v)
+}
+
+/// Texture coordinates in metres: the face projected on the world plane it is most nearly in
+/// (floors on x/z, walls facing x on z/y, walls facing z on x/y), v running down.
+pub fn world_uv(p: Vec3, n: Vec3) -> glam::Vec2 {
+    let a = n.abs();
+    if a.y >= a.x && a.y >= a.z {
+        glam::Vec2::new(p.x, p.z)
+    } else if a.x >= a.z {
+        glam::Vec2::new(p.z, -p.y)
+    } else {
+        glam::Vec2::new(p.x, -p.y)
+    }
+}
+
+/// A picture on a material, decoded, with the size one copy of it covers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneTexture {
+    /// The design's material id it came from.
+    pub material: String,
+    pub image: Arc<pw_doc::texture::Decoded>,
+    /// The data URL as stored (glTF export embeds it as it is).
+    pub source: String,
+    /// Width and height of one tile in millimetres.
+    pub tile_mm: [f64; 2],
 }
 
 /// A plan point (mm) at a height (mm), in world metres.
@@ -175,6 +208,8 @@ impl Default for SceneOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub parts: BTreeMap<Material, Mesh>,
+    /// Pictures used by `Material::Texture` meshes, by index.
+    pub textures: Vec<SceneTexture>,
     pub min: Vec3,
     pub max: Vec3,
 }
@@ -198,6 +233,34 @@ impl Scene {
 
     fn part(&mut self, m: Material) -> &mut Mesh {
         self.parts.entry(m).or_default()
+    }
+
+    /// What a design material looks like in 3D: its picture when it has one that reads, else its
+    /// colour (grey when the material is unknown).
+    fn surface(&mut self, doc: &DesignDocument, material: &str) -> Material {
+        if let Some(i) = self.textures.iter().position(|t| t.material == material) {
+            return Material::Texture(i as u16);
+        }
+        if let Some(t) = doc.materials.get(material).and_then(|m| m.texture.as_ref())
+            && let Ok(image) = pw_doc::texture::decode(&t.image)
+            && self.textures.len() < u16::MAX as usize
+        {
+            self.textures.push(SceneTexture {
+                material: material.to_owned(),
+                image,
+                source: t.image.clone(),
+                tile_mm: [t.size[0].max(1) as f64, t.size[1].max(1) as f64],
+            });
+            return Material::Texture((self.textures.len() - 1) as u16);
+        }
+        Material::Paint(doc.material_color(material).unwrap_or([0x99, 0x99, 0x99]))
+    }
+
+    fn tile(&self, m: Material) -> Option<[f64; 2]> {
+        match m {
+            Material::Texture(i) => self.textures.get(i as usize).map(|t| t.tile_mm),
+            _ => None,
+        }
     }
 }
 
@@ -223,10 +286,22 @@ pub fn build_scene(doc: &DesignDocument, rooms: &[Room], opts: SceneOptions) -> 
             .label_id
             .as_ref()
             .and_then(|id| doc.room_labels.get(id))
-            .and_then(|l| l.floor.as_deref())
-            .and_then(|m| doc.material_color(m));
-        let m = finish.map_or(Material::Floor, Material::Paint);
-        scene.part(m).polygon(&floor, Vec3::Y);
+            .and_then(|l| l.floor.clone());
+        let m = finish.map_or(Material::Floor, |f| scene.surface(doc, &f));
+        let tile = scene.tile(m);
+        let mesh = scene.part(m);
+        let start = mesh.positions.len();
+        mesh.polygon(&floor, Vec3::Y);
+        if let Some([tw, th]) = tile {
+            // Floors tile in plan millimetres from the plan's origin.
+            for i in start..mesh.positions.len() {
+                let p = mesh.positions[i];
+                mesh.uvs[i] = glam::Vec2::new(
+                    (p.x as f64 * 1000.0 / tw) as f32,
+                    (p.z as f64 * 1000.0 / th) as f32,
+                );
+            }
+        }
         if opts.ceilings {
             let h = r
                 .walls
@@ -270,10 +345,14 @@ fn add_item(scene: &mut Scene, doc: &DesignDocument, item: &pw_doc::Item) {
     for part in pw_parametric::parts(item) {
         let [x0, y0, z0] = part.min.map(|v| v as f64);
         let [x1, y1, z1] = part.max.map(|v| v as f64);
-        let rgb = doc.material_color(&part.material).unwrap_or([0x99, 0x99, 0x99]);
-        scene
-            .part(Material::Paint(rgb))
-            .prism(f.rect(x0, y0, x1, y1), f.z0 + z0, f.z0 + z1);
+        let m = scene.surface(doc, &part.material);
+        let tile = scene.tile(m);
+        let mesh = scene.part(m);
+        let start = mesh.positions.len();
+        mesh.prism(f.rect(x0, y0, x1, y1), f.z0 + z0, f.z0 + z1);
+        if let Some(tile) = tile {
+            grain_uvs(mesh, start, &f, &part, tile);
+        }
         // Handles: 128 mm bars, 12 mm square, 30 mm in from the opening edge of a door and
         // centred near the top of a drawer front.
         let (hy0, hy1) = (y1, y1 + 25.0);
@@ -299,6 +378,37 @@ fn add_item(scene: &mut Scene, doc: &DesignDocument, item: &pw_doc::Item) {
             }
             _ => {}
         }
+    }
+}
+
+/// Texture coordinates for one panel, in the item's own frame so the picture follows the board:
+/// the picture's width runs with the grain (the part's length) on every face that shows it, and
+/// one tile covers `tile` mm.
+fn grain_uvs(
+    mesh: &mut Mesh,
+    start: usize,
+    f: &pw_topology::placement::ItemFrame,
+    part: &pw_parametric::Part,
+    tile: [f64; 2],
+) {
+    let size = part.size();
+    let grain = (0..3).find(|&k| size[k] == part.length).unwrap_or(0);
+    let (ax, ay) = (
+        Vec3::new(f.ax.x as f32, 0.0, f.ax.y as f32),
+        Vec3::new(f.ay.x as f32, 0.0, f.ay.y as f32),
+    );
+    for i in start..mesh.positions.len() {
+        let (p, n) = (mesh.positions[i], mesh.normals[i]);
+        let plan = Vec2::new(p.x as f64 * 1000.0, p.z as f64 * 1000.0) - f.origin;
+        let local = [plan.dot(f.ax), plan.dot(f.ay), p.y as f64 * 1000.0 - f.z0];
+        let nl = [n.dot(ax).abs(), n.dot(ay).abs(), n.y.abs()];
+        let face = (0..3).max_by(|&a, &b| nl[a].total_cmp(&nl[b])).unwrap_or(2);
+        let mut plane: Vec<usize> = (0..3).filter(|&k| k != face).collect();
+        if let Some(g) = plane.iter().position(|&k| k == grain) {
+            plane.swap(0, g);
+        }
+        let (u, v) = (plane[0], plane[1]);
+        mesh.uvs[i] = glam::Vec2::new((local[u] / tile[0]) as f32, (-local[v] / tile[1]) as f32);
     }
 }
 

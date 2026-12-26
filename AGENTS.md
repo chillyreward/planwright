@@ -43,7 +43,8 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 - **All stored lengths are integer millimetres** (`pw_geom::Mm = i64`). Maths runs in `f64`; round to whole millimetres only when a change is committed, not during a live drag.
 - **Plan space:** origin (0, 0), **+x right, +y down** (like SVG). Never flip y in stored data.
 - **3D mapping:** world X = x / 1000, world Z = y / 1000, world Y (up) = height / 1000. 1 unit = 1 metre. Camera yaw uses the plan's angles: 0 looks along plan +x, 90° along plan +y.
-- **3D lighting** lives in `pw_mesh::shade` and is copied exactly into `crates/pw-ui/src/view3d.wgsl`; change both together so CLI pictures and tests keep matching the app.
+- **3D lighting** lives in `pw_mesh::shade` and is copied exactly into `crates/pw-ui/src/view3d.wgsl`; change both together so CLI pictures and tests keep matching the app. The sun's shadow map is built once per model change on the CPU (`pw_mesh::ShadowMap`) and handed to the GPU as a packed RGBA8 image, so both renderers shade from the same map on every backend.
+- **Textures:** a material may carry a picture (`texture: { image: data URL, size: [w, h] mm per tile }`); boards map it in the item's frame with the picture's width along the grain, floors in plan millimetres.
 - Areas display in m² to 2 decimals; lengths in mm by default, with thin-space thousands (`12 450 mm`).
 - Wall sides: for wall `a → b` with direction `d`, the normal is `n = (−d.y, d.x)`; sides are `positive` (+n) and `negative`. Never "left/right".
 
@@ -98,7 +99,7 @@ For professional designers: the precision of Linear and the calm of a drafting t
 - Paper `#F7F5F0`; grid minor `#E4E0D6`, major `#D3CEC1` (every metre, coarser when zoomed out).
 - Walls and ink: graphite `#2B2F33`. Selection and the single accent: signal orange (`#C44608` for text and strokes that need 4.5:1; never as a large fill).
 - Chrome: quiet warm greys, 1 px borders, 4 px radius, compact density.
-- Type: **IBM Plex Sans** for UI, **IBM Plex Mono** for every number and dimension (OFL, bundled in `crates/pw-ui/assets/fonts`).
+- Type: **IBM Plex Sans** for UI, **IBM Plex Mono** for every number and dimension (OFL, bundled in `crates/pw-drawings/assets/fonts`, used by the app and embedded in PDFs).
 
 ## 8. Definition of done (every change)
 

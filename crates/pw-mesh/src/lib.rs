@@ -14,7 +14,7 @@ pub mod shade;
 
 pub use camera::{Camera, Orbit, Walker};
 pub use collide::Obstacles;
-pub use raster::{Image, render};
+pub use raster::{Image, ShadowMap, render};
 pub use scene::{Material, Mesh, Scene, SceneOptions, build_scene};
 
 #[cfg(test)]

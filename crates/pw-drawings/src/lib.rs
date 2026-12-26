@@ -14,10 +14,13 @@ use pw_topology::placement::{electrical_position, item_frame};
 
 pub mod dxf;
 mod elevation;
+pub mod fonts;
 pub mod pdf;
+mod section;
 mod sheets;
 pub mod svg;
 pub use elevation::{Elevation, elevation, elevation_faces};
+pub use section::{Section, cabinet_sections, cut_at, sections_sheet};
 pub use sheets::{Sheet, drawing_set};
 
 /// What a shape represents; each renderer picks the colour and line weight.
@@ -53,6 +56,10 @@ pub enum Ink {
     Label,
     /// Sheet borders and title blocks.
     Sheet,
+    /// Things seen beyond the drawn face (furniture in the room, cabinets on side walls).
+    Beyond,
+    /// Boards cut by a section plane: filled solid.
+    Cut,
 }
 
 impl Ink {
@@ -70,6 +77,8 @@ impl Ink {
             Ink::Electrical | Ink::Circuit => "ELECTRICAL",
             Ink::Label => "LABELS",
             Ink::Sheet => "SHEET",
+            Ink::Beyond => "BEYOND",
+            Ink::Cut => "SECTIONS",
         }
     }
 }
@@ -109,6 +118,114 @@ pub enum Shape {
         ink: Ink,
         mono: bool,
     },
+    /// A linear dimension between `from` and `to`, measured horizontally (`vertical: false`) or
+    /// vertically, with its dimension line at `line` (a y for horizontal, an x for vertical).
+    /// Drawn as lines and text everywhere except DXF, which writes a real DIMENSION entity.
+    Dimension {
+        from: Vec2,
+        to: Vec2,
+        vertical: bool,
+        line: f64,
+    },
+}
+
+impl Shape {
+    /// The value a dimension shows, in whole millimetres.
+    pub fn dimension_value(from: Vec2, to: Vec2, vertical: bool) -> i64 {
+        round_mm(if vertical {
+            (to.y - from.y).abs()
+        } else {
+            (to.x - from.x).abs()
+        })
+    }
+
+    /// A dimension as plain lines and text: the dimension line, a tick and a short extension at
+    /// each end, the value centred above it (or to its left, turned, when vertical).
+    pub fn explode_dimension(from: Vec2, to: Vec2, vertical: bool, line: f64) -> Vec<Shape> {
+        let tick = 40.0;
+        let ink = Ink::Dimension;
+        let text = format_mm(Self::dimension_value(from, to, vertical));
+        let mut out = Vec::new();
+        if vertical {
+            let (y0, y1) = (from.y, to.y);
+            out.push(Shape::Line {
+                a: Vec2::new(line, y0),
+                b: Vec2::new(line, y1),
+                ink,
+            });
+            for y in [y0, y1] {
+                out.push(Shape::Line {
+                    a: Vec2::new(line - 60.0, y),
+                    b: Vec2::new(line + 60.0, y),
+                    ink,
+                });
+                out.push(Shape::Line {
+                    a: Vec2::new(line - tick, y + tick),
+                    b: Vec2::new(line + tick, y - tick),
+                    ink,
+                });
+            }
+            out.push(Shape::Text {
+                at: Vec2::new(line - 70.0, (y0 + y1) / 2.0),
+                text,
+                size: 75.0,
+                angle: -std::f64::consts::FRAC_PI_2,
+                ink,
+                mono: true,
+            });
+        } else {
+            let (x0, x1) = (from.x, to.x);
+            out.push(Shape::Line {
+                a: Vec2::new(x0, line),
+                b: Vec2::new(x1, line),
+                ink,
+            });
+            for x in [x0, x1] {
+                out.push(Shape::Line {
+                    a: Vec2::new(x, line - 60.0),
+                    b: Vec2::new(x, line + 60.0),
+                    ink,
+                });
+                out.push(Shape::Line {
+                    a: Vec2::new(x - tick, line + tick),
+                    b: Vec2::new(x + tick, line - tick),
+                    ink,
+                });
+            }
+            out.push(Shape::Text {
+                at: Vec2::new((x0 + x1) / 2.0, line - 70.0),
+                text,
+                size: 75.0,
+                angle: 0.0,
+                ink,
+                mono: true,
+            });
+        }
+        out
+    }
+}
+
+/// The shapes with every dimension turned into lines and text, for renderers that draw plain
+/// geometry (SVG, PDF, the editor).
+pub fn explode(shapes: &[Shape]) -> std::borrow::Cow<'_, [Shape]> {
+    if !shapes.iter().any(|s| matches!(s, Shape::Dimension { .. })) {
+        return std::borrow::Cow::Borrowed(shapes);
+    }
+    let mut out = Vec::with_capacity(shapes.len() + 16);
+    for s in shapes {
+        match s {
+            Shape::Dimension {
+                from,
+                to,
+                vertical,
+                line,
+            } => {
+                out.extend(Shape::explode_dimension(*from, *to, *vertical, *line));
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -555,6 +672,19 @@ pub fn bounds(shapes: &[Shape]) -> Option<(Vec2, Vec2)> {
                 add(*c + Vec2::new(*r, *r));
             }
             Shape::Text { at, .. } => add(*at),
+            Shape::Dimension {
+                from,
+                to,
+                vertical,
+                line,
+            } => {
+                for e in Shape::explode_dimension(*from, *to, *vertical, *line) {
+                    if let Some((a, b)) = bounds(std::slice::from_ref(&e)) {
+                        add(a);
+                        add(b);
+                    }
+                }
+            }
         }
     }
     lo.x.is_finite().then_some((lo, hi))

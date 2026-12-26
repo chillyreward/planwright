@@ -7,7 +7,7 @@
 //! y-down space as the plan.
 
 use pw_doc::{DesignDocument, End, ItemKind, OpeningKind, Side};
-use pw_geom::{Vec2, format_mm, round_mm};
+use pw_geom::{Vec2, format_mm};
 use pw_parametric::{FrontKind, Role};
 use pw_topology::Room;
 use pw_topology::outline::WallFrame;
@@ -144,6 +144,59 @@ pub fn elevation(doc: &DesignDocument, rooms: &[Room], wall_id: &str, side: Side
                         ink: Ink::Swing,
                     });
                 }
+            }
+        }
+    }
+
+    // What stands in the room in front of this face, drawn faintly behind the face's own items:
+    // cabinets on the side walls in profile, furniture in the nearer half of the room.
+    let k = sign(side);
+    if let Some(room) = pw_topology::room_at(rooms, f.at(len / 2.0, k * (f.half + 300.0))) {
+        let depth_of = |p: Vec2| (p - f.a).dot(f.n) * k - f.half;
+        let reach = room.floor.iter().map(|p| depth_of(*p)).fold(0.0_f64, f64::max) / 2.0;
+        for it in doc.items.values() {
+            if it
+                .on_wall()
+                .is_some_and(|(wid, sd, _)| wid == wall_id && sd == side)
+            {
+                continue;
+            }
+            let Some(fr) = pw_topology::placement::item_frame(doc, it) else {
+                continue;
+            };
+            let centre = fr.at(fr.width / 2.0, fr.depth / 2.0);
+            if !pw_topology::room_at(rooms, centre).is_some_and(|r| std::ptr::eq(r, room)) {
+                continue;
+            }
+            let near = fr
+                .footprint()
+                .iter()
+                .map(|p| depth_of(*p))
+                .fold(f64::INFINITY, f64::min);
+            if near > reach {
+                continue;
+            }
+            for p in pw_parametric::parts(it) {
+                // Only what shows from outside: no backs, drawer boxes or shelves.
+                if matches!(p.role, Role::Drawer | Role::Back) || p.name.starts_with("Shelf") {
+                    continue;
+                }
+                let xs: Vec<f64> = [
+                    (p.min[0], p.min[1]),
+                    (p.max[0], p.min[1]),
+                    (p.max[0], p.max[1]),
+                    (p.min[0], p.max[1]),
+                ]
+                .iter()
+                .map(|&(x, y)| x_of((fr.at(x as f64, y as f64) - f.a).dot(f.u)))
+                .collect();
+                let x0 = xs.iter().copied().fold(f64::INFINITY, f64::min).max(0.0);
+                let x1 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max).min(len);
+                if x1 - x0 < 1.0 {
+                    continue;
+                }
+                let (z0, z1) = (fr.z0 + p.min[2] as f64, fr.z0 + p.max[2] as f64);
+                outline(&mut sh, rect(x0, z0, x1, z1.min(height)), Ink::Beyond, false);
             }
         }
     }
@@ -315,60 +368,20 @@ pub fn elevation(doc: &DesignDocument, rooms: &[Room], wall_id: &str, side: Side
 
 /// A horizontal dimension from x0 to x1 drawn at height `y` (drawing coordinates).
 fn dim_h(sh: &mut Vec<Shape>, x0: f64, x1: f64, y: f64) {
-    let tick = 40.0;
-    sh.push(Shape::Line {
-        a: Vec2::new(x0, y),
-        b: Vec2::new(x1, y),
-        ink: Ink::Dimension,
-    });
-    for x in [x0, x1] {
-        sh.push(Shape::Line {
-            a: Vec2::new(x, y - 60.0),
-            b: Vec2::new(x, y + 60.0),
-            ink: Ink::Dimension,
-        });
-        sh.push(Shape::Line {
-            a: Vec2::new(x - tick, y + tick),
-            b: Vec2::new(x + tick, y - tick),
-            ink: Ink::Dimension,
-        });
-    }
-    sh.push(Shape::Text {
-        at: Vec2::new((x0 + x1) / 2.0, y - 70.0),
-        text: format_mm(round_mm(x1 - x0)),
-        size: 75.0,
-        angle: 0.0,
-        ink: Ink::Dimension,
-        mono: true,
+    sh.push(Shape::Dimension {
+        from: Vec2::new(x0, y),
+        to: Vec2::new(x1, y),
+        vertical: false,
+        line: y,
     });
 }
 
 /// A vertical dimension at `x` between heights z0 and z1 (mm above the floor).
 fn dim_v(sh: &mut Vec<Shape>, x: f64, z0: f64, z1: f64) {
-    let tick = 40.0;
-    sh.push(Shape::Line {
-        a: Vec2::new(x, -z0),
-        b: Vec2::new(x, -z1),
-        ink: Ink::Dimension,
-    });
-    for z in [z0, z1] {
-        sh.push(Shape::Line {
-            a: Vec2::new(x - 60.0, -z),
-            b: Vec2::new(x + 60.0, -z),
-            ink: Ink::Dimension,
-        });
-        sh.push(Shape::Line {
-            a: Vec2::new(x - tick, -z + tick),
-            b: Vec2::new(x + tick, -z - tick),
-            ink: Ink::Dimension,
-        });
-    }
-    sh.push(Shape::Text {
-        at: Vec2::new(x - 70.0, -(z0 + z1) / 2.0),
-        text: format_mm(round_mm(z1 - z0)),
-        size: 75.0,
-        angle: -std::f64::consts::FRAC_PI_2,
-        ink: Ink::Dimension,
-        mono: true,
+    sh.push(Shape::Dimension {
+        from: Vec2::new(x, -z0),
+        to: Vec2::new(x, -z1),
+        vertical: true,
+        line: x,
     });
 }

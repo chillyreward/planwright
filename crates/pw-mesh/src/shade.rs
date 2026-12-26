@@ -6,7 +6,7 @@
 //! from whichever side the viewer sees (two-sided), so looking at a wall from inside a room and
 //! from outside both work without separate geometry.
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use crate::scene::Material;
 
@@ -21,6 +21,8 @@ pub fn srgba(m: Material) -> [u8; 4] {
         Material::WindowFrame => [0x3B, 0x40, 0x45, 0xFF],
         Material::Glass => [0x9C, 0xC3, 0xD0, 0x5C],
         Material::Paint([r, g, b]) => [r, g, b, 0xFF],
+        // The picture gives the colour; the vertex colour only lets it through.
+        Material::Texture(_) => [0xFF, 0xFF, 0xFF, 0xFF],
         Material::Fitting => [0x5A, 0x5E, 0x63, 0xFF],
     }
 }
@@ -58,17 +60,63 @@ pub fn linear_to_srgb(c: f32) -> u8 {
     (s * 255.0 + 0.5) as u8
 }
 
+/// Shadows: the sun's depth map (built on the CPU, see `raster::ShadowMap`, and handed to the GPU
+/// view as it is) is this many pixels square; a surface is lit when it is no
+/// further from the sun than the map says, less `SHADOW_BIAS` (in the map's 0–1 depth), after
+/// moving it `SHADOW_NORMAL_OFFSET` metres off its face. Nine taps soften the edge. The GPU view
+/// uses the same numbers.
+pub const SHADOW_MAP: u32 = 1024;
+pub const SHADOW_BIAS: f32 = 0.0006;
+pub const SHADOW_NORMAL_OFFSET: f32 = 0.025;
+
+/// The sun's view of a box (the model's bounds): an orthographic projection looking along the
+/// sunlight, fitted so the whole box casts and receives shadows, depth 0 (nearest the sun) to 1.
+pub fn sun_view_proj(min: Vec3, max: Vec3) -> Mat4 {
+    let centre = (min + max) / 2.0;
+    let radius = ((max - min).length() / 2.0).max(0.5);
+    let view = crate::camera::look_at(centre + sun() * radius * 2.0, centre, Vec3::Y);
+    let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for i in 0..8 {
+        let c = Vec3::new(
+            if i & 1 == 0 { min.x } else { max.x },
+            if i & 2 == 0 { min.y } else { max.y },
+            if i & 4 == 0 { min.z } else { max.z },
+        );
+        let v = view.transform_point3(c);
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    let pad = 0.05;
+    // The view looks down −z: the nearest point has the largest z.
+    crate::camera::orthographic(
+        lo.x - pad,
+        hi.x + pad,
+        lo.y - pad,
+        hi.y + pad,
+        -hi.z - pad,
+        -lo.z + pad,
+    ) * view
+}
+
+/// The two parts of [`light`]: the even fill (sky, ground and camera light) and the sun's share,
+/// which shadows can take away. `normal` is turned toward the viewer first.
+pub fn light_parts(normal: Vec3, to_eye: Vec3, forward: Vec3) -> (f32, f32) {
+    let n = if normal.dot(to_eye) < 0.0 { -normal } else { normal };
+    let hemi = GROUND + (SKY - GROUND) * (n.y * 0.5 + 0.5);
+    let sun = SUN_STRENGTH * n.dot(sun()).max(0.0);
+    let head = HEADLIGHT * n.dot(-forward.normalize_or(Vec3::NEG_Z)).max(0.0);
+    (hemi + head, sun)
+}
+
 /// How much light a face receives. `normal` is the face normal, `to_eye` points from the surface
 /// to the camera (it only decides which side of the face is seen), and `forward` is the direction
 /// the camera looks. The camera light depends on the look direction, not the position, so a flat
 /// wall is one even tone instead of showing the triangles it is made of. Returns a multiplier for
 /// the linear base colour.
+/// Without shadows (a face in full sun).
 pub fn light(normal: Vec3, to_eye: Vec3, forward: Vec3) -> f32 {
-    let n = if normal.dot(to_eye) < 0.0 { -normal } else { normal };
-    let hemi = GROUND + (SKY - GROUND) * (n.y * 0.5 + 0.5);
-    let sun = SUN_STRENGTH * n.dot(sun()).max(0.0);
-    let head = HEADLIGHT * n.dot(-forward.normalize_or(Vec3::NEG_Z)).max(0.0);
-    hemi + sun + head
+    let (fill, sun) = light_parts(normal, to_eye, forward);
+    fill + sun
 }
 
 /// The final linear colour (rgb) and alpha of a face.
@@ -88,6 +136,30 @@ pub fn shade(m: Material, normal: Vec3, to_eye: Vec3, forward: Vec3) -> ([f32; 3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sun_sees_the_whole_box_in_its_depth_range() {
+        let (min, max) = (Vec3::new(-1.0, 0.0, -2.0), Vec3::new(5.0, 2.7, 4.0));
+        let vp = sun_view_proj(min, max);
+        for i in 0..8 {
+            let c = Vec3::new(
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
+            );
+            let p = vp.project_point3(c);
+            assert!(
+                p.x.abs() <= 1.0 && p.y.abs() <= 1.0 && (0.0..=1.0).contains(&p.z),
+                "{p}"
+            );
+        }
+        // Higher up is nearer the sun.
+        let (lo, hi) = (
+            vp.project_point3(Vec3::new(2.0, 0.0, 1.0)),
+            vp.project_point3(Vec3::new(2.0, 2.0, 1.0)),
+        );
+        assert!(hi.z < lo.z);
+    }
 
     #[test]
     fn srgb_round_trips() {

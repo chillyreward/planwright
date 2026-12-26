@@ -159,3 +159,105 @@ fn worktops_and_furniture_are_their_stated_size() {
         assert!(parts.iter().all(|p| p.role == Role::Furniture));
     }
 }
+
+#[test]
+fn drawer_boxes_fit_between_the_runners_and_behind_their_fronts() {
+    let mut c = Cabinet::standard(CabinetKind::Base, 600);
+    (c.doors, c.drawers, c.shelves) = (0, 3, 1);
+    let p = cabinet_parts(&c);
+    // Inside 600 − 2 × 18 = 564, less 13 mm per runner = 538; 554 mm inside depth takes a 500 runner.
+    for n in 1..=3 {
+        let bottom = named(&p, &format!("Drawer {n} bottom"));
+        assert_eq!((bottom.length, bottom.width, bottom.thickness), (538, 500, 6));
+        let side = named(&p, &format!("Drawer {n} left side"));
+        assert_eq!((side.length, side.thickness), (500, 18));
+        let front = named(&p, &format!("Drawer front {n}"));
+        assert!(
+            bottom.min[2] > front.min[2] && side.max[2] < front.max[2],
+            "box {n} inside its front"
+        );
+        assert_eq!(side.max[1], c.depth, "box front flush with the carcass front");
+    }
+    // All drawers and no doors: no room left for a shelf.
+    assert!(p.iter().all(|q| !q.name.starts_with("Shelf")));
+}
+
+#[test]
+fn runner_length_is_the_longest_that_fits() {
+    assert_eq!(runner_length(554), Some(500));
+    assert_eq!(runner_length(560), Some(550));
+    assert_eq!(runner_length(255), None);
+}
+
+#[test]
+fn every_shelf_rests_on_four_pins_just_below_it() {
+    let c = Cabinet::standard(CabinetKind::Wall, 600);
+    let p = cabinet_parts(&c);
+    let pins: Vec<&Hole> = p
+        .iter()
+        .flat_map(|q| q.holes.iter())
+        .filter(|h| h.purpose == HolePurpose::ShelfPin)
+        .collect();
+    assert_eq!(pins.len(), 4 * c.shelves as usize);
+    for k in 1..=c.shelves {
+        let shelf = named(&p, &format!("Shelf {k}"));
+        let under = pins.iter().filter(|h| h.at[2] == shelf.min[2] - 3).count();
+        assert_eq!(under, 4, "shelf {k}");
+    }
+}
+
+#[test]
+fn hinges_follow_door_height_and_hang_from_the_right_side() {
+    assert_eq!(hinge_count(700), 2);
+    assert_eq!(hinge_count(1200), 3);
+    assert_eq!(hinge_count(1800), 4);
+    assert_eq!(hinge_count(2096), 5);
+    let c = Cabinet::standard(CabinetKind::Tall, 600);
+    let p = cabinet_parts(&c);
+    let d1 = named(&p, "Door 1");
+    let cups: Vec<&Hole> = d1
+        .holes
+        .iter()
+        .filter(|h| h.purpose == HolePurpose::HingeCup)
+        .collect();
+    let h = d1.max[2] - d1.min[2];
+    assert_eq!(cups.len(), hinge_count(h));
+    assert_eq!(cups[0].at[2] - d1.min[2], HINGE_INSET);
+    assert_eq!(d1.max[2] - cups[cups.len() - 1].at[2], HINGE_INSET);
+    assert!(cups.iter().all(|c| c.at[0] == d1.min[0] + 22 && c.diameter == 35));
+    // Door 1 hangs on the left side: two plate holes per hinge, 32 mm apart.
+    let plates = named(&p, "Left side")
+        .holes
+        .iter()
+        .filter(|h| h.purpose == HolePurpose::HingePlate)
+        .count();
+    assert_eq!(plates, 2 * cups.len());
+}
+
+#[test]
+fn every_hole_is_on_a_face_of_its_part() {
+    for kind in CabinetKind::ALL {
+        let mut c = Cabinet::standard(kind, if kind == CabinetKind::Filler { 100 } else { 800 });
+        c.drawers = 1;
+        for q in cabinet_parts(&c) {
+            for h in &q.holes {
+                let axis = h.normal.iter().position(|&v| v != 0).unwrap_or(0);
+                let face = if h.normal[axis] > 0 {
+                    q.max[axis]
+                } else {
+                    q.min[axis]
+                };
+                assert_eq!(h.at[axis], face, "{kind:?} {}: {:?}", q.name, h.purpose);
+                for i in (0..3).filter(|&i| i != axis) {
+                    assert!(
+                        h.at[i] > q.min[i] && h.at[i] < q.max[i],
+                        "{kind:?} {} {:?}",
+                        q.name,
+                        h.purpose
+                    );
+                }
+                assert!(h.depth < q.thickness, "{} drilled through", q.name);
+            }
+        }
+    }
+}

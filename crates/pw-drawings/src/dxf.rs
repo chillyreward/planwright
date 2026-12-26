@@ -11,7 +11,7 @@ use pw_geom::Vec2;
 
 use crate::{Ink, Shape, bounds};
 
-const LAYERS: [(&str, u8); 11] = [
+const LAYERS: [(&str, u8); 14] = [
     ("WALLS", 7),
     ("FLOORS", 9),
     ("DOORS", 7),
@@ -23,10 +23,15 @@ const LAYERS: [(&str, u8); 11] = [
     ("ELECTRICAL", 1),
     ("LABELS", 8),
     ("SHEET", 7),
+    ("BEYOND", 8),
+    ("SECTIONS", 7),
+    ("FILLS", 251),
 ];
 
 struct Out {
     s: String,
+    /// Anonymous blocks (`*D1`, `*D2`…) holding each dimension's drawn geometry.
+    blocks: Vec<String>,
 }
 
 impl Out {
@@ -105,9 +110,74 @@ fn entities(out: &mut Out, shapes: &[Shape], shift: Vec2) {
     for s in shapes {
         match s {
             Shape::Polygon { pts, ink } => {
-                // R12 has no fills worth using: polygons become closed outlines on their layer.
+                // Outlines on their layer; solid areas (walls, cut boards) also get SOLID
+                // triangles on FILLS, so the fill can be switched off on its own.
                 let pts: Vec<Vec2> = pts.iter().map(|p| m(*p)).collect();
                 out.polyline(&pts, true, *ink, false);
+                if matches!(ink, Ink::Wall | Ink::Cut) && pts.len() >= 3 {
+                    for [a, b, c] in pw_geom::triangulate(&pts) {
+                        out.pair(0, "SOLID");
+                        out.pair(8, "FILLS");
+                        out.xy(10, pts[a]);
+                        out.pair(30, "0.0");
+                        out.xy(11, pts[b]);
+                        out.pair(31, "0.0");
+                        out.xy(12, pts[c]);
+                        out.pair(32, "0.0");
+                        out.xy(13, pts[c]);
+                        out.pair(33, "0.0");
+                    }
+                }
+            }
+            Shape::Dimension {
+                from,
+                to,
+                vertical,
+                line,
+            } => {
+                // A real DIMENSION: CAD programs read its value and can restyle it. Its look is
+                // the anonymous block, drawn exactly as on the PDF.
+                let (f, t) = (m(*from), m(*to));
+                let ln = if *vertical { line + shift.x } else { line + shift.y };
+                let name = format!("*D{}", out.blocks.len() + 1);
+                let mut b = Out {
+                    s: String::new(),
+                    blocks: Vec::new(),
+                };
+                entities(
+                    &mut b,
+                    &Shape::explode_dimension(*from, *to, *vertical, *line),
+                    shift,
+                );
+                out.blocks.push(format!(
+                    "0\nBLOCK\n8\nDIMENSIONS\n2\n{name}\n70\n1\n10\n0.0\n20\n0.0\n30\n0.0\n3\n{name}\n{}0\nENDBLK\n8\nDIMENSIONS\n",
+                    b.s
+                ));
+                let def = if *vertical {
+                    Vec2::new(ln, t.y)
+                } else {
+                    Vec2::new(t.x, ln)
+                };
+                let mid = if *vertical {
+                    Vec2::new(ln - 70.0, (f.y + t.y) / 2.0)
+                } else {
+                    Vec2::new((f.x + t.x) / 2.0, ln - 70.0)
+                };
+                out.pair(0, "DIMENSION");
+                out.pair(8, "DIMENSIONS");
+                out.pair(2, &name);
+                out.pair(3, "STANDARD");
+                out.xy(10, def);
+                out.pair(30, "0.0");
+                out.xy(11, mid);
+                out.pair(31, "0.0");
+                out.pair(70, 0);
+                out.pair(1, "");
+                out.xy(13, f);
+                out.pair(33, "0.0");
+                out.xy(14, t);
+                out.pair(34, "0.0");
+                out.pair(50, if *vertical { "90.0" } else { "0.0" });
             }
             Shape::Line { a, b, ink } => {
                 out.common("LINE", *ink, matches!(ink, Ink::Swing | Ink::Circuit));
@@ -160,7 +230,10 @@ fn entities(out: &mut Out, shapes: &[Shape], shift: Vec2) {
 /// One DXF holding every drawing in `drawings` (title, shapes), placed left to right with 3 m
 /// between them and each title written above its drawing.
 pub fn to_dxf(drawings: &[(String, Vec<Shape>)]) -> String {
-    let mut out = Out { s: String::new() };
+    let mut out = Out {
+        s: String::new(),
+        blocks: Vec::new(),
+    };
     out.pair(0, "SECTION");
     out.pair(2, "HEADER");
     out.pair(9, "$ACADVER");
@@ -204,16 +277,26 @@ pub fn to_dxf(drawings: &[(String, Vec<Shape>)]) -> String {
         out.pair(6, "CONTINUOUS");
     }
     out.pair(0, "ENDTAB");
+    out.pair(0, "TABLE");
+    out.pair(2, "DIMSTYLE");
+    out.pair(70, 1);
+    out.pair(0, "DIMSTYLE");
+    out.pair(2, "STANDARD");
+    out.pair(70, 0);
+    out.pair(0, "ENDTAB");
     out.pair(0, "ENDSEC");
 
-    out.pair(0, "SECTION");
-    out.pair(2, "ENTITIES");
+    // Entities first (they create the dimension blocks), then BLOCKS before ENTITIES in the file.
+    let mut ents = Out {
+        s: String::new(),
+        blocks: Vec::new(),
+    };
     let mut x = 0.0;
     for (title, shapes) in drawings {
         let Some((lo, hi)) = bounds(shapes) else { continue };
         let shift = Vec2::new(x - lo.x, -lo.y);
-        entities(&mut out, shapes, shift);
-        out.text(
+        entities(&mut ents, shapes, shift);
+        ents.text(
             Vec2::new(x + (hi.x - lo.x) / 2.0, -600.0),
             title,
             250.0,
@@ -222,6 +305,15 @@ pub fn to_dxf(drawings: &[(String, Vec<Shape>)]) -> String {
         );
         x += hi.x - lo.x + 3000.0;
     }
+    out.pair(0, "SECTION");
+    out.pair(2, "BLOCKS");
+    for b in &ents.blocks {
+        out.s.push_str(b);
+    }
+    out.pair(0, "ENDSEC");
+    out.pair(0, "SECTION");
+    out.pair(2, "ENTITIES");
+    out.s.push_str(&ents.s);
     out.pair(0, "ENDSEC");
     out.pair(0, "EOF");
     out.s

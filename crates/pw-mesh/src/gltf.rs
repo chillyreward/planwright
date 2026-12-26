@@ -27,6 +27,7 @@ fn base64(bytes: &[u8]) -> String {
 fn material_name(m: Material) -> String {
     match m {
         Material::Paint([r, g, b]) => format!("Finish #{r:02X}{g:02X}{b:02X}"),
+        Material::Texture(i) => format!("Picture {}", i + 1),
         other => format!("{other:?}"),
     }
 }
@@ -38,6 +39,8 @@ pub fn to_gltf(scene: &Scene, name: &str) -> String {
     let mut accessors = Vec::new();
     let mut prims = Vec::new();
     let mut mats = Vec::new();
+    // Pictures by scene texture index, with their data URLs (PNG and JPEG are glTF's own formats).
+    let mut images: Vec<(u16, String)> = Vec::new();
     for (&m, mesh) in &scene.parts {
         if mesh.indices.is_empty() {
             continue;
@@ -71,6 +74,22 @@ pub fn to_gltf(scene: &Scene, name: &str) -> String {
         views.push(serde_json::json!({ "buffer": 0, "byteOffset": start, "byteLength": bin.len() - start, "target": 34963 }));
         let idx = accessors.len();
         accessors.push(serde_json::json!({ "bufferView": views.len() - 1, "componentType": 5125, "count": mesh.indices.len(), "type": "SCALAR" }));
+        // Texture coordinates for pictures (in tiles; the sampler repeats).
+        let picture = match m {
+            Material::Texture(i) => scene.textures.get(i as usize).map(|t| (i, t)),
+            _ => None,
+        };
+        let uv = picture.map(|_| {
+            let start = bin.len();
+            for k in 0..mesh.positions.len() {
+                let u = mesh.uvs.get(k).copied().unwrap_or_default();
+                bin.extend_from_slice(&u.x.to_le_bytes());
+                bin.extend_from_slice(&u.y.to_le_bytes());
+            }
+            views.push(serde_json::json!({ "buffer": 0, "byteOffset": start, "byteLength": bin.len() - start, "target": 34962 }));
+            accessors.push(serde_json::json!({ "bufferView": views.len() - 1, "componentType": 5126, "count": mesh.positions.len(), "type": "VEC2" }));
+            accessors.len() - 1
+        });
         let [r, g, b, a] = srgba(m);
         let mut mat = serde_json::json!({
             "name": material_name(m),
@@ -84,8 +103,19 @@ pub fn to_gltf(scene: &Scene, name: &str) -> String {
         if m.is_transparent() {
             mat["alphaMode"] = serde_json::json!("BLEND");
         }
+        let mut attributes = serde_json::json!({ "POSITION": pos, "NORMAL": nor });
+        if let (Some((i, t)), Some(uv)) = (picture, uv) {
+            let image = images.iter().position(|(k, _)| *k == i).unwrap_or_else(|| {
+                images.push((i, t.source.clone()));
+                images.len() - 1
+            });
+            mat["pbrMetallicRoughness"]["baseColorTexture"] = serde_json::json!({ "index": image });
+            attributes["TEXCOORD_0"] = serde_json::json!(uv);
+        }
         mats.push(mat);
-        prims.push(serde_json::json!({ "attributes": { "POSITION": pos, "NORMAL": nor }, "indices": idx, "material": mats.len() - 1 }));
+        prims.push(
+            serde_json::json!({ "attributes": attributes, "indices": idx, "material": mats.len() - 1 }),
+        );
     }
     if prims.is_empty() {
         return serde_json::json!({
@@ -95,7 +125,7 @@ pub fn to_gltf(scene: &Scene, name: &str) -> String {
         })
         .to_string();
     }
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         "asset": { "version": "2.0", "generator": "Planwright" },
         "scene": 0,
         "scenes": [{ "name": name, "nodes": [0] }],
@@ -106,6 +136,18 @@ pub fn to_gltf(scene: &Scene, name: &str) -> String {
         "bufferViews": views,
         "buffers": [{ "byteLength": bin.len(), "uri": format!("data:application/octet-stream;base64,{}", base64(&bin)) }],
     });
+    if !images.is_empty() {
+        doc["images"] = images
+            .iter()
+            .map(|(_, uri)| serde_json::json!({ "uri": uri }))
+            .collect();
+        // One texture per image, each with a repeating, mipmapped sampler.
+        doc["textures"] = (0..images.len())
+            .map(|i| serde_json::json!({ "source": i, "sampler": 0 }))
+            .collect();
+        doc["samplers"] =
+            serde_json::json!([{ "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 }]);
+    }
     serde_json::to_string_pretty(&doc).unwrap_or_default()
 }
 

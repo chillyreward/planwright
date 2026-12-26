@@ -11,6 +11,7 @@ use pw_geom::{Mm, PointMm};
 mod ids;
 mod invariants;
 pub mod items;
+pub mod texture;
 pub use ids::next_id;
 pub use invariants::{Violation, check, repair};
 pub use items::{
@@ -20,7 +21,7 @@ pub use items::{
 use serde::{Deserialize, Serialize};
 
 /// The schema version this build writes. Older documents are migrated on load; newer ones are refused.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Allowed ranges, shared by the commands and the invariant check.
 pub const WALL_THICKNESS: std::ops::RangeInclusive<Mm> = 50..=600;
@@ -199,6 +200,9 @@ impl DesignDocument {
         if version <= 2 {
             migrate_v2_to_v3(&mut v);
         }
+        if version <= 3 {
+            migrate_v3_to_v4(&mut v);
+        }
         serde_json::from_value(v).map_err(|e| DocError::Read(e.to_string()))
     }
 
@@ -225,6 +229,14 @@ fn migrate_v1_to_v2(v: &mut serde_json::Value) {
     if let Some(o) = v.as_object_mut() {
         o.entry("roomLabels").or_insert_with(|| serde_json::json!({}));
         o.insert("schemaVersion".into(), serde_json::json!(2));
+    }
+}
+
+/// Schema 4 added textures on materials and the price list for quotes. Both are optional, so a
+/// version 3 design needs nothing but the new number.
+fn migrate_v3_to_v4(v: &mut serde_json::Value) {
+    if let Some(o) = v.as_object_mut() {
+        o.insert("schemaVersion".into(), serde_json::json!(4));
     }
 }
 
@@ -344,10 +356,10 @@ mod tests {
 
     #[test]
     fn a_design_from_a_newer_build_is_refused() {
-        let text = DesignDocument::new()
-            .to_json()
-            .unwrap()
-            .replace("\"schemaVersion\": 3", "\"schemaVersion\": 99");
+        let text = DesignDocument::new().to_json().unwrap().replace(
+            &format!("\"schemaVersion\": {SCHEMA_VERSION}"),
+            "\"schemaVersion\": 99",
+        );
         assert!(matches!(
             DesignDocument::from_json(&text),
             Err(DocError::TooNew { .. })
@@ -375,7 +387,7 @@ mod tests {
             "defaultWallHeight":2700},"vertices":{},"walls":{},"openings":{},"roomLabels":{},
             "items":[],"electrical":[]}"#;
         let doc = DesignDocument::from_json(v2).unwrap();
-        assert_eq!(doc.schema_version, 3);
+        assert_eq!(doc.schema_version, SCHEMA_VERSION);
         assert!(doc.items.is_empty());
         let again = DesignDocument::from_json(&doc.to_json().unwrap()).unwrap();
         assert_eq!(again, doc);

@@ -356,12 +356,34 @@ impl Editor {
                 }
                 g
             }
-            Err(e) => PlaceGhost {
-                outline: Vec::new(),
-                symbol: None,
-                refused: Some(e.to_string()),
-                label: String::new(),
-            },
+            Err(e) => {
+                // Show where it would have gone, so the refusal has a place on the plan.
+                let mut g = PlaceGhost {
+                    outline: Vec::new(),
+                    symbol: None,
+                    refused: Some(e.to_string()),
+                    label: String::new(),
+                };
+                if let Ok(d) = session.preview_unchecked(id, &params) {
+                    if let Some(f) = d
+                        .items
+                        .values()
+                        .find(|i| !before.contains(&i.id))
+                        .and_then(|i| item_frame(&d, i))
+                    {
+                        g.outline = f.footprint().to_vec();
+                    }
+                    if let Some(p) = d
+                        .electrical
+                        .values()
+                        .find(|e| !before.contains(&e.id))
+                        .and_then(|e| electrical_symbol_at(&d, e).map(|p| (p, e.kind.on_ceiling())))
+                    {
+                        g.symbol = Some((p.0, if p.1 { 150.0 } else { 100.0 }));
+                    }
+                }
+                g
+            }
         };
         let ok = ghost.refused.is_none();
         self.place_ghost = Some(ghost);
@@ -393,13 +415,31 @@ impl Editor {
     ) {
         let Some(g) = &self.place_ghost else { return };
         let px = |p: V2| view.to_screen(rect, p);
-        let accent = Stroke::new(1.5, TOKENS.accent);
+        let refused = g.refused.is_some();
+        let colour = if refused { TOKENS.danger } else { TOKENS.accent };
+        let stroke = Stroke::new(1.5, colour);
         if !g.outline.is_empty() {
-            let pts: Vec<Pos2> = g.outline.iter().map(|p| px(*p)).collect();
-            painter.add(egui::Shape::closed_line(pts, accent));
+            let mut pts: Vec<Pos2> = g.outline.iter().map(|p| px(*p)).collect();
+            if refused {
+                // Dashed outline and a cross: refused reads without relying on colour.
+                pts.push(pts[0]);
+                painter.extend(egui::Shape::dashed_line(&pts, stroke, 6.0, 4.0));
+                if pts.len() >= 4 {
+                    painter.line_segment([pts[0], pts[2]], stroke);
+                    painter.line_segment([pts[1], pts[3]], stroke);
+                }
+            } else {
+                painter.add(egui::Shape::closed_line(pts, stroke));
+            }
         }
         if let Some((c, r)) = g.symbol {
-            painter.circle_stroke(px(c), (r as f32 * view.scale()).max(6.0), accent);
+            let rad = (r as f32 * view.scale()).max(6.0);
+            painter.circle_stroke(px(c), rad, stroke);
+            if refused {
+                let d = rad * 0.7;
+                painter.line_segment([px(c) + egui::vec2(-d, -d), px(c) + egui::vec2(d, d)], stroke);
+                painter.line_segment([px(c) + egui::vec2(-d, d), px(c) + egui::vec2(d, -d)], stroke);
+            }
         }
         if let Some(c) = cursor {
             let text = g.refused.clone().unwrap_or_else(|| g.label.clone());

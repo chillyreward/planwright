@@ -45,7 +45,7 @@ fn stroke(ink: Ink, style: &SvgStyle) -> (f64, &'static str, String) {
     match ink {
         Ink::Window | Ink::Front | Ink::ItemAbove => (10.0, style.ink, String::new()),
         Ink::Item | Ink::Electrical => (12.0, style.ink, String::new()),
-        Ink::Dimension => (6.0, style.muted, String::new()),
+        Ink::Dimension | Ink::Beyond => (6.0, style.muted, String::new()),
         Ink::Swing | Ink::Circuit => (8.0, style.muted, dashed),
         _ => (18.0, style.ink, String::new()),
     }
@@ -73,8 +73,10 @@ pub fn to_svg(shapes: &[Shape], title: &str, style: &SvgStyle) -> String {
         r#"<rect x="{x:.0}" y="{y:.0}" width="{w:.0}" height="{h:.0}" fill="{}"/>"#,
         style.paper
     );
-    for shape in shapes {
+    let shapes = crate::explode(shapes);
+    for shape in shapes.iter() {
         match shape {
+            Shape::Dimension { .. } => {} // already exploded above
             Shape::Polygon { pts, ink } => {
                 let fill = match ink {
                     Ink::Floor => style.floor,

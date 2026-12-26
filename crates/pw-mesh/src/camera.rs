@@ -56,6 +56,18 @@ pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     )
 }
 
+/// Right-handed orthographic projection with depth 0 at `near` and 1 at `far` (wgpu's clip space),
+/// for the sun's shadow map.
+pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    let (rl, tb, fnr) = (right - left, top - bottom, far - near);
+    Mat4::from_cols(
+        Vec4::new(2.0 / rl, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0 / tb, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, -1.0 / fnr, 0.0),
+        Vec4::new(-(right + left) / rl, -(top + bottom) / tb, -near / fnr, 1.0),
+    )
+}
+
 /// Unit look direction for a yaw and pitch in radians.
 pub fn look_dir(yaw: f32, pitch: f32) -> Vec3 {
     Vec3::new(pitch.cos() * yaw.cos(), pitch.sin(), pitch.cos() * yaw.sin())

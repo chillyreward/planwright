@@ -17,7 +17,13 @@
 //! - The plinth (kickboard) is set back 50 mm from the carcass front.
 //! - Fronts stand 2 mm proud of the carcass with 2 mm gaps at the edges and 3 mm between fronts.
 //!   With doors and drawers together, drawers take 150 mm each at the top and doors fill the rest.
-//! - Drawer boxes are bought as runner systems, so only drawer *fronts* are parts here.
+//! - Drawer boxes are cut from the carcass board for ball-bearing side-mount runners: 13 mm
+//!   clearance each side, the longest standard runner that fits the depth, a 6 mm bottom
+//!   (the back panel's board) under the box. The runners themselves are hardware, not parts.
+//! - Drilling follows the 32 mm system: 5 mm shelf-pin holes in two rows 37 mm from the front and
+//!   back of each side under every shelf; 35 mm hinge cups 22 mm from the door's hinge edge
+//!   (2 to 5 hinges by door height, 100 mm from each end); and each hinge's mounting plate as two
+//!   5 mm holes 37 mm from the side's front edge, 32 mm apart.
 
 use pw_doc::{Cabinet, CabinetKind, End, Furniture, FurnitureKind, Item, ItemKind, Worktop};
 use pw_geom::Mm;
@@ -34,6 +40,71 @@ pub const RAIL: Mm = 100;
 pub const SHELF_SETBACK: Mm = 20;
 /// How far the plinth sits back from the carcass front.
 pub const PLINTH_SETBACK: Mm = 50;
+/// Space each side of a drawer box for ball-bearing side-mount runners.
+pub const RUNNER_CLEARANCE: Mm = 13;
+/// Standard runner lengths; a box is as deep as the longest one that fits.
+pub const RUNNER_LENGTHS: [Mm; 8] = [250, 300, 350, 400, 450, 500, 550, 600];
+/// The 32 mm system: front and rear hole rows sit this far in from the side's edges.
+pub const SYSTEM_ROW: Mm = 37;
+/// Hinge cup: diameter, depth, and centre distance from the door's hinge edge.
+pub const HINGE_CUP: (Mm, Mm, Mm) = (35, 13, 22);
+/// Hinges sit this far from the top and bottom of a door.
+pub const HINGE_INSET: Mm = 100;
+
+/// What a hole is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HolePurpose {
+    ShelfPin,
+    HingeCup,
+    HingePlate,
+}
+
+impl HolePurpose {
+    pub fn word(self) -> &'static str {
+        match self {
+            HolePurpose::ShelfPin => "shelf pin",
+            HolePurpose::HingeCup => "hinge cup",
+            HolePurpose::HingePlate => "hinge plate",
+        }
+    }
+}
+
+/// A drilled hole, in the item's frame: `at` is the centre on the face it is drilled from and
+/// `normal` points out of that face (the drill goes the other way, `depth` mm into the board).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hole {
+    pub at: [Mm; 3],
+    pub normal: [i8; 3],
+    pub diameter: Mm,
+    pub depth: Mm,
+    pub purpose: HolePurpose,
+}
+
+/// How many hinges a door of this height needs.
+pub fn hinge_count(height: Mm) -> usize {
+    match height {
+        ..=900 => 2,
+        901..=1600 => 3,
+        1601..=2000 => 4,
+        _ => 5,
+    }
+}
+
+/// Hinge centre heights along a door, measured from its bottom edge.
+pub fn hinge_positions(height: Mm) -> Vec<Mm> {
+    let n = hinge_count(height) as Mm;
+    let (lo, hi) = (HINGE_INSET.min(height / 4), height - HINGE_INSET.min(height / 4));
+    (0..n).map(|k| lo + (hi - lo) * k / (n - 1)).collect()
+}
+
+/// The longest standard runner for an inside depth (10 mm left behind it), if any fits.
+pub fn runner_length(inside_depth: Mm) -> Option<Mm> {
+    RUNNER_LENGTHS
+        .iter()
+        .rev()
+        .copied()
+        .find(|&l| l <= inside_depth - 10)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -43,6 +114,8 @@ pub enum Role {
     /// Doors, drawer fronts, blind panels and fillers: what you see.
     Front,
     Plinth,
+    /// Drawer box sides, fronts, backs and bottoms (inside the cabinet, behind the drawer front).
+    Drawer,
     Worktop,
     /// Furniture blocks: shown in 3D and on drawings, never cut.
     Furniture,
@@ -77,6 +150,8 @@ pub struct Part {
     /// Lengths of the edges that get edge banding.
     pub banded: Vec<Mm>,
     pub front: Option<FrontKind>,
+    /// Holes drilled into this part (see [`Hole`]).
+    pub holes: Vec<Hole>,
 }
 
 impl Part {
@@ -103,6 +178,7 @@ impl Part {
 #[derive(Clone, Copy)]
 enum Grain {
     X,
+    Y,
     Z,
 }
 
@@ -129,6 +205,7 @@ impl Builder {
         }
         let along = match grain {
             Grain::X => 0,
+            Grain::Y => 1,
             Grain::Z => 2,
         };
         // Thickness is the smallest side; length is the grain side; width is the one left.
@@ -145,7 +222,14 @@ impl Builder {
             thickness: s[thin],
             banded,
             front,
+            holes: Vec::new(),
         });
+    }
+
+    fn drill(&mut self, name: &str, hole: Hole) {
+        if let Some(p) = self.parts.iter_mut().find(|p| p.name == name) {
+            p.holes.push(hole);
+        }
     }
 }
 
@@ -269,23 +353,6 @@ pub fn cabinet_parts(c: &Cabinet) -> Vec<Part> {
             None,
         );
     }
-    // Shelves, evenly spaced in the clear height between bottom and top.
-    let clear0 = z0 + t;
-    let clear = c.height - 2 * t;
-    let n = c.shelves as Mm;
-    for k in 1..=n {
-        let zc = clear0 + clear * k / (n + 1);
-        b.panel(
-            format!("Shelf {k}"),
-            Role::Carcass,
-            carcass,
-            [t, bk, zc - t / 2],
-            [w - t, d - SHELF_SETBACK, zc - t / 2 + t],
-            Grain::X,
-            vec![w - 2 * t],
-            None,
-        );
-    }
     // Plinth.
     if p > 0 {
         b.panel(
@@ -384,6 +451,177 @@ pub fn cabinet_parts(c: &Cabinet) -> Vec<Part> {
                 Some(FrontKind::Door { hinge }),
             );
             x += dw + FRONT_JOINT;
+        }
+    }
+
+    // Drawer boxes behind each drawer front, between the runners.
+    let inside0 = t.max(x0) + RUNNER_CLEARANCE;
+    let inside1 = (w - t).min(x1) - RUNNER_CLEARANCE;
+    let runner = runner_length(d - bk);
+    let mut lowest_box = z1 - t;
+    if let Some(len) = runner {
+        let y0 = d - len;
+        let fronts: Vec<(String, Mm, Mm)> = b
+            .parts
+            .iter()
+            .filter(|p| p.front == Some(FrontKind::Drawer))
+            .map(|p| (p.name.clone(), p.min[2], p.max[2]))
+            .collect();
+        for (k, (_, fb, ft)) in fronts.iter().enumerate() {
+            let zb = (*fb).max(z0 + t) + 5;
+            let zt = (*ft).min(z1 - t) - 15;
+            if zt - zb < 60 || inside1 - inside0 < 2 * t + 50 {
+                continue;
+            }
+            lowest_box = lowest_box.min(zb);
+            let n = k + 1;
+            let zs = zb + bk;
+            b.panel(
+                format!("Drawer {n} bottom"),
+                Role::Drawer,
+                carcass,
+                [inside0, y0, zb],
+                [inside1, d, zs],
+                Grain::X,
+                vec![],
+                None,
+            );
+            b.panel(
+                format!("Drawer {n} left side"),
+                Role::Drawer,
+                carcass,
+                [inside0, y0, zs],
+                [inside0 + t, d, zt],
+                Grain::Y,
+                vec![len],
+                None,
+            );
+            b.panel(
+                format!("Drawer {n} right side"),
+                Role::Drawer,
+                carcass,
+                [inside1 - t, y0, zs],
+                [inside1, d, zt],
+                Grain::Y,
+                vec![len],
+                None,
+            );
+            b.panel(
+                format!("Drawer {n} front"),
+                Role::Drawer,
+                carcass,
+                [inside0 + t, d - t, zs],
+                [inside1 - t, d, zt],
+                Grain::X,
+                vec![inside1 - inside0 - 2 * t],
+                None,
+            );
+            b.panel(
+                format!("Drawer {n} back"),
+                Role::Drawer,
+                carcass,
+                [inside0 + t, y0, zs],
+                [inside1 - t, y0 + t, zt],
+                Grain::X,
+                vec![inside1 - inside0 - 2 * t],
+                None,
+            );
+        }
+    }
+
+    // Shelves, evenly spaced in the clear height between the bottom and the top (or the lowest
+    // drawer box), each resting on four 5 mm pins.
+    let clear0 = z0 + t;
+    let clear_top = if drawers > 0 {
+        lowest_box.min(door_top)
+    } else {
+        z1 - t
+    };
+    let clear = clear_top - clear0;
+    let n = c.shelves as Mm;
+    if clear > (n + 1) * (t + 40) {
+        for k in 1..=n {
+            let zc = clear0 + clear * k / (n + 1);
+            let under = zc - t / 2;
+            let name = format!("Shelf {k}");
+            b.panel(
+                &name,
+                Role::Carcass,
+                carcass,
+                [t, bk, under],
+                [w - t, d - SHELF_SETBACK, under + t],
+                Grain::X,
+                vec![w - 2 * t],
+                None,
+            );
+            let pin_z = under - 3;
+            for y in [d - SYSTEM_ROW, bk + SYSTEM_ROW] {
+                for (side, x, nx) in [("Left side", t, 1), ("Right side", w - t, -1)] {
+                    b.drill(
+                        side,
+                        Hole {
+                            at: [x, y, pin_z],
+                            normal: [nx, 0, 0],
+                            diameter: 5,
+                            depth: 12,
+                            purpose: HolePurpose::ShelfPin,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    // Hinges: cups in the doors, mounting plates on the carcass side they hang from.
+    let doors_now: Vec<(String, [Mm; 3], [Mm; 3], End)> = b
+        .parts
+        .iter()
+        .filter_map(|p| match p.front {
+            Some(FrontKind::Door { hinge }) => Some((p.name.clone(), p.min, p.max, hinge)),
+            _ => None,
+        })
+        .collect();
+    let (cup_d, cup_depth, cup_in) = HINGE_CUP;
+    for (name, min, max, hinge) in doors_now {
+        let h = max[2] - min[2];
+        let edge_x = if hinge == End::A { min[0] } else { max[0] };
+        let cup_x = if hinge == End::A {
+            edge_x + cup_in
+        } else {
+            edge_x - cup_in
+        };
+        // The plate goes on a side only when the door hangs at that side.
+        let side = match hinge {
+            End::A if min[0] <= t + FRONT_GAP => Some(("Left side", t, 1)),
+            End::B if max[0] >= w - t - FRONT_GAP => Some(("Right side", w - t, -1)),
+            _ => None,
+        };
+        for zh in hinge_positions(h) {
+            let z = min[2] + zh;
+            b.drill(
+                &name,
+                Hole {
+                    at: [cup_x, min[1], z],
+                    normal: [0, -1, 0],
+                    diameter: cup_d,
+                    depth: cup_depth,
+                    purpose: HolePurpose::HingeCup,
+                },
+            );
+            if let Some((sname, x, nx)) = side {
+                for dz in [-16, 16] {
+                    b.drill(
+                        sname,
+                        Hole {
+                            at: [x, d - SYSTEM_ROW, z + dz],
+                            normal: [nx, 0, 0],
+                            diameter: 5,
+                            depth: 12,
+                            purpose: HolePurpose::HingePlate,
+                        },
+                    );
+                }
+            }
         }
     }
     b.parts

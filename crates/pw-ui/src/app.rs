@@ -48,6 +48,8 @@ pub struct PlanwrightApp {
     confirm_discard: Option<Pending>,
     /// The design revision the notice belongs to; any later change hides it.
     notice_revision: u64,
+    /// The material waiting for the picture being chosen.
+    texture_for: Option<String>,
 }
 
 enum Pending {
@@ -86,6 +88,7 @@ impl PlanwrightApp {
             notice,
             confirm_discard: None,
             notice_revision: session_rev,
+            texture_for: None,
         }
     }
 
@@ -139,9 +142,19 @@ impl PlanwrightApp {
     /// Every export is text: SVG, an ASCII PDF, DXF and glTF with its data embedded.
     fn export(&mut self, cmd: &str, key: &str, ext: &str, mime: &str, suffix: &str) {
         let title = self.file_name().trim_end_matches(".planwright").to_owned();
-        if let Some(r) = self.run(cmd, json!({ "title": title })) {
+        self.export_with(
+            cmd,
+            json!({ "title": title }),
+            key,
+            &format!("{title}{suffix}.{ext}"),
+            mime,
+        );
+    }
+
+    fn export_with(&mut self, cmd: &str, params: serde_json::Value, key: &str, name: &str, mime: &str) {
+        if let Some(r) = self.run(cmd, params) {
             let text = r[key].as_str().unwrap_or_default().to_owned();
-            let name = format!("{title}{suffix}.{ext}");
+            let name = name.to_owned();
             match self.host.deliver(&name, mime, &text) {
                 Ok(()) => self.notify(format!("Exported {name}")),
                 Err(e) => self.editor.message = Some((false, e)),
@@ -519,6 +532,42 @@ impl eframe::App for PlanwrightApp {
                     crate::props::panel(ui, &mut self.session, &mut self.editor)
                 });
             });
+        if let Some(m) = self.editor.texture_request.take() {
+            self.texture_for = Some(m);
+            self.host.choose_image();
+        }
+        if let Some(picked) = self.host.poll_image() {
+            match (picked, self.texture_for.take()) {
+                (Ok((name, bytes)), Some(m)) => match pw_doc::texture::data_url(&bytes) {
+                    Ok(url) => {
+                        let size = self
+                            .session
+                            .document()
+                            .materials
+                            .get(&m)
+                            .and_then(|d| d.texture.as_ref().map(|t| t.size))
+                            .unwrap_or([600, 600]);
+                        if self
+                            .run(
+                                "material.update",
+                                serde_json::json!({ "material": m, "texture": { "image": url, "size": size } }),
+                            )
+                            .is_some()
+                        {
+                            self.notify(format!("{name} is now the texture of {m}"));
+                        }
+                    }
+                    Err(e) => self.editor.message = Some((false, format!("{name}: {e}"))),
+                },
+                (Err(e), _) => self.editor.message = Some((false, e)),
+                (Ok(_), None) => {}
+            }
+        }
+        if let Some(x) = self.editor.export_request.take() {
+            let title = self.file_name().trim_end_matches(".planwright").to_owned();
+            let name = format!("{title} {}.{}", x.name, x.ext);
+            self.export_with(x.command, x.params, x.key, &name, x.mime);
+        }
         CentralPanel::no_frame().show(ui, |ui| {
             self.editor.refresh(&self.session);
             let full = ui.available_rect_before_wrap();

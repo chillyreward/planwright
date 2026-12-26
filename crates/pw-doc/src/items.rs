@@ -317,15 +317,28 @@ pub enum MaterialUse {
     Furniture,
 }
 
-/// A named colour. Textures (from photos you supply) are not part of this build.
+impl MaterialUse {
+    pub fn word(self) -> &'static str {
+        match self {
+            MaterialUse::Board => "board",
+            MaterialUse::Worktop => "worktop",
+            MaterialUse::Floor => "floor",
+            MaterialUse::Furniture => "furniture",
+        }
+    }
+}
+
+/// A named colour, optionally with a picture you supply (see [`crate::texture`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaterialDef {
     pub id: String,
     pub name: String,
     pub used_for: MaterialUse,
-    /// sRGB, `#RRGGBB`.
+    /// sRGB, `#RRGGBB`. With a texture, the colour drawings use for it.
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<crate::texture::TextureDef>,
 }
 
 /// Materials every design has without adding them. Their ids never change.

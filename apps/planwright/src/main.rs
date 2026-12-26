@@ -7,6 +7,7 @@ use pw_ui::{Host, Opened};
 /// Real file dialogs and paths.
 struct DesktopFiles {
     opened: Option<Result<Opened, String>>,
+    image: Option<Result<(String, Vec<u8>), String>>,
 }
 
 impl Host for DesktopFiles {
@@ -63,6 +64,29 @@ impl Host for DesktopFiles {
     fn poll_opened(&mut self) -> Option<Result<Opened, String>> {
         self.opened.take()
     }
+
+    fn choose_image(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Picture", &["png", "jpg", "jpeg"])
+            .set_title("Choose a picture of the material")
+            .pick_file()
+        else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.image = Some(
+            std::fs::read(&path)
+                .map(|b| (name, b))
+                .map_err(|e| format!("Could not read {}: {e}", path.display())),
+        );
+    }
+
+    fn poll_image(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+        self.image.take()
+    }
 }
 
 /// A design named on the command line (`planwright kitchen.planwright`), as a file manager passes
@@ -100,7 +124,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             Ok(Box::new(pw_ui::PlanwrightApp::new(
                 cc,
-                Box::new(DesktopFiles { opened }),
+                Box::new(DesktopFiles { opened, image: None }),
             )))
         }),
     )

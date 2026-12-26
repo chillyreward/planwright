@@ -2557,15 +2557,18 @@ dependencies = [
 name = "pw-doc"
 version = "0.1.0"
 dependencies = [
+ "png",
  "pw-geom",
  "serde",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]
 name = "pw-drawings"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "pw-doc",
  "pw-geom",
  "pw-parametric",
@@ -2598,6 +2601,7 @@ name = "pw-mesh"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "png",
  "pw-doc",
  "pw-geom",
  "pw-parametric",
@@ -2629,6 +2633,7 @@ dependencies = [
  "eframe",
  "egui",
  "log",
+ "naga",
  "pw-doc",
  "pw-drawings",
  "pw-engine",

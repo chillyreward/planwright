@@ -299,6 +299,11 @@ fn check_materials(doc: &DesignDocument, out: &mut Vec<Violation>) {
                 format!("material {key}: colour `{}` is not #RRGGBB", m.color),
             ));
         }
+        if let Some(t) = &m.texture
+            && let Some(why) = crate::texture::problem(t)
+        {
+            out.push(v(12, key, format!("material {key}'s texture: {why}")));
+        }
         let n = m.name.trim().chars().count();
         if n == 0 || n > 60 {
             out.push(v(

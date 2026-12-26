@@ -215,14 +215,14 @@ pub static COMMANDS: &[CommandSpec] = &[
     cmd!(
         "material.add",
         "Add material",
-        "name: text; usedFor: board|worktop|floor|furniture; color: #RRGGBB",
+        "name: text; usedFor: board|worktop|floor|furniture; color: #RRGGBB; texture?: { image: data URL | file: path, size: [w, h] mm per tile }",
         true,
         items::material_add
     ),
     cmd!(
         "material.update",
         "Change material",
-        "material: id (this design's only); name; color: #RRGGBB",
+        "material: id (this design's only); name; color: #RRGGBB; texture: { image | file, size: [w, h] } or null to remove",
         true,
         items::material_update
     ),

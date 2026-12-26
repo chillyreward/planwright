@@ -169,6 +169,18 @@ struct Cache {
     bounds: Option<(V2, V2)>,
 }
 
+/// A file a panel wants exported (see `Editor::export_request`).
+#[derive(Clone, Debug)]
+pub struct ExportRequest {
+    pub command: &'static str,
+    pub params: serde_json::Value,
+    pub name: String,
+    pub ext: &'static str,
+    pub mime: &'static str,
+    /// The key in the command's result that holds the file's text.
+    pub key: &'static str,
+}
+
 pub struct Editor {
     pub tool: Tool,
     pub selection: Selection,
@@ -190,6 +202,11 @@ pub struct Editor {
     pub catalog: Catalog,
     /// Show sockets, switches and lights on the plan.
     pub show_electrical: bool,
+    /// An export a panel asked for: command, its parameters, file name, extension and MIME type.
+    /// The app runs it and hands the file to the platform.
+    pub export_request: Option<ExportRequest>,
+    /// A panel asked for a picture for this material's texture; the app opens the picker.
+    pub texture_request: Option<String>,
     /// The item or point the placing tools would add at the pointer, and whether it fits.
     place_ghost: Option<place::PlaceGhost>,
 }
@@ -214,6 +231,8 @@ impl Default for Editor {
             message: None,
             catalog: Catalog::default(),
             show_electrical: true,
+            export_request: None,
+            texture_request: None,
             place_ghost: None,
         }
     }

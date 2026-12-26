@@ -22,3 +22,8 @@ log = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Checks the 3D shader parses, validates and translates to WebGL2's GLSL ES (MIT/Apache-2.0;
+# already used by wgpu).
+naga = { version = "30", features = ["wgsl-in", "glsl-out"] }

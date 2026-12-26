@@ -129,6 +129,7 @@ fn design(ui: &mut Ui, session: &mut Session, ed: &mut Editor) {
             });
         });
     }
+    materials(ui, session, ed);
     let d = session.document();
     ui.add_space(10.0);
     ui.label(
@@ -141,6 +142,127 @@ fn design(ui: &mut Ui, session: &mut Session, ed: &mut Editor) {
         ))
         .color(TOKENS.ink_muted),
     );
+}
+
+/// This design's own materials: name, colour, an optional picture and how big one tile of it is.
+fn materials(ui: &mut Ui, session: &mut Session, ed: &mut Editor) {
+    heading(ui, "Materials");
+    let mats: Vec<pw_doc::MaterialDef> = session.document().materials.values().cloned().collect();
+    let mut cmds: Vec<(&str, serde_json::Value)> = Vec::new();
+    if mats.is_empty() {
+        ui.label(
+            RichText::new("Built-in boards, worktops and floors are always there. Add your own to give a colour a name, or a picture of the real thing.")
+                .color(TOKENS.ink_muted),
+        );
+    }
+    for m in &mats {
+        ui.push_id(("material", &m.id), |ui| {
+            ui.horizontal(|ui| {
+                if let Some([r, g, b]) = pw_doc::parse_color(&m.color) {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, 3.0, egui::Color32::from_rgb(r, g, b));
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        egui::Stroke::new(1.0, TOKENS.border),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if let Some(name) = text_field(ui, Id::unique(("mat-name", &m.id)), &m.name, 150.0, "Name") {
+                    cmds.push(("material.update", json!({ "material": m.id, "name": name })));
+                }
+                value(ui, m.id.clone());
+            });
+            ui.horizontal(|ui| {
+                ui.label("Colour");
+                if let Some(c) = text_field(ui, Id::unique(("mat-colour", &m.id)), &m.color, 72.0, "#RRGGBB")
+                {
+                    cmds.push(("material.update", json!({ "material": m.id, "color": c })));
+                }
+                ui.label(RichText::new(m.used_for.word()).color(TOKENS.ink_muted));
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = if m.texture.is_some() {
+                    "Change picture…"
+                } else {
+                    "Add picture…"
+                };
+                if ui
+                    .button(label)
+                    .on_hover_text("A PNG or JPEG photo of the material, repeated across surfaces")
+                    .clicked()
+                {
+                    ed.texture_request = Some(m.id.clone());
+                }
+                if m.texture.is_some() && ui.button("Remove picture").clicked() {
+                    cmds.push(("material.update", json!({ "material": m.id, "texture": null })));
+                }
+            });
+            if let Some(t) = &m.texture {
+                let range = pw_doc::texture::TILE_RANGE.0..=pw_doc::texture::TILE_RANGE.1;
+                grid(ui, &format!("tile-{}", m.id), |ui| {
+                    ui.label("Tile width");
+                    ui.horizontal(|ui| {
+                        if let Some(w) = mm_field(
+                            ui,
+                            Id::unique(("tile-w", &m.id)),
+                            t.size[0],
+                            range.clone(),
+                            "Width one copy of the picture covers",
+                        ) {
+                            cmds.push((
+                                "material.update",
+                                json!({ "material": m.id, "texture": { "size": [w, t.size[1]] } }),
+                            ));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Tile height");
+                    ui.horizontal(|ui| {
+                        if let Some(h) = mm_field(
+                            ui,
+                            Id::unique(("tile-h", &m.id)),
+                            t.size[1],
+                            range.clone(),
+                            "Height one copy of the picture covers",
+                        ) {
+                            cmds.push((
+                                "material.update",
+                                json!({ "material": m.id, "texture": { "size": [t.size[0], h] } }),
+                            ));
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.label(
+                    RichText::new("The picture's width runs with the board's grain.").color(TOKENS.ink_muted),
+                );
+            }
+            ui.add_space(6.0);
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (word, use_id, colour) in [
+            ("board", "board", "#D8D2C4"),
+            ("worktop", "worktop", "#B9A58A"),
+            ("floor", "floor", "#C9B79A"),
+        ] {
+            if ui
+                .button(format!("+ {word}"))
+                .on_hover_text(format!("Add a {word} material to this design"))
+                .clicked()
+            {
+                cmds.push((
+                    "material.add",
+                    json!({ "name": format!("New {word}"), "usedFor": use_id, "color": colour }),
+                ));
+            }
+        }
+    });
+    for (id, p) in cmds {
+        ed.run(session, id, p);
+    }
 }
 
 fn wall(ui: &mut Ui, session: &mut Session, ed: &mut Editor, id: &str) {
@@ -754,7 +876,18 @@ fn item(ui: &mut Ui, session: &mut Session, ed: &mut Editor, id: &str) {
                         ui.end_row();
                     }
                 });
-                ui.label(RichText::new("Length runs with the grain. Drawer boxes are bought as runner systems and are not listed.").color(TOKENS.ink_muted));
+                let holes: usize = parts.iter().map(|p| p.holes.len()).sum();
+                let hinges = parts
+                    .iter()
+                    .flat_map(|p| &p.holes)
+                    .filter(|h| h.purpose == pw_parametric::HolePurpose::HingeCup)
+                    .count();
+                ui.label(
+                    RichText::new(format!(
+                        "Length runs with the grain. {holes} holes drilled ({hinges} hinges). Drawer boxes are sized for ball-bearing side-mount runners."
+                    ))
+                    .color(TOKENS.ink_muted),
+                );
             });
     }
     ui.add_space(8.0);
@@ -900,6 +1033,20 @@ fn wall_cabinets(ui: &mut Ui, session: &mut Session, ed: &mut Editor, id: &str) 
                 .clicked()
             {
                 cmds.push(("worktop.fit", json!({ "wall": id, "side": word })));
+            }
+            if ui
+                .button("Export elevation (SVG)")
+                .on_hover_text("This face of the wall, with its cabinets, openings, points and dimensions")
+                .clicked()
+            {
+                ed.export_request = Some(crate::editor::ExportRequest {
+                    command: "export.elevation",
+                    params: json!({ "wall": id, "side": word }),
+                    name: format!("elevation {room} {id}"),
+                    ext: "svg",
+                    mime: "image/svg+xml",
+                    key: "svg",
+                });
             }
         });
         ui.add_space(4.0);

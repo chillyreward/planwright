@@ -198,6 +198,19 @@ impl Session {
         Ok(scratch.doc)
     }
 
+    /// Runs a command on a copy of the design without checking the document rules afterwards.
+    /// Only for drawing what a refused command would have done (a red ghost); never stored.
+    pub fn preview_unchecked(&self, id: &str, params: &Value) -> Result<DesignDocument, CmdError> {
+        let spec = registry::find(id).ok_or_else(|| CmdError::Unknown {
+            id: id.to_owned(),
+            suggestion: registry::closest(id),
+        })?;
+        let mut scratch = Session::with_document(self.doc.clone());
+        scratch.in_batch = true;
+        (spec.run)(&mut scratch, params)?;
+        Ok(scratch.doc)
+    }
+
     fn commit(&mut self, before: DesignDocument) {
         self.revision += 1;
         self.dirty = true;

@@ -44,8 +44,10 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
     let s = view.scale();
     let px = |p: V2| view.to_screen(rect, p);
     let clip = rect.expand(40.0);
-    for shape in shapes {
+    let shapes = pw_drawings::explode(shapes);
+    for shape in shapes.iter() {
         match shape {
+            Shape::Dimension { .. } => {} // already exploded above
             Shape::Polygon { pts, ink } => {
                 let pts: Vec<Pos2> = pts.iter().map(|p| px(*p)).collect();
                 if !pts.iter().any(|p| clip.contains(*p)) && !poly_overlaps(&pts, clip) {
@@ -165,7 +167,7 @@ fn line_style(ink: Ink) -> (f32, Color32) {
     match ink {
         Ink::Window | Ink::Front | Ink::Item | Ink::ItemAbove => (1.0, TOKENS.ink),
         Ink::Electrical => (1.1, TOKENS.ink),
-        Ink::Dimension | Ink::Circuit | Ink::Swing => (1.0, TOKENS.plan_muted),
+        Ink::Dimension | Ink::Circuit | Ink::Swing | Ink::Beyond => (1.0, TOKENS.plan_muted),
         _ => (1.4, TOKENS.ink),
     }
 }

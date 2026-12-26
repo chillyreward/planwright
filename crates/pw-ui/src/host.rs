@@ -21,6 +21,13 @@ pub trait Host {
     /// Gives the person a file: in the browser a download; on the desktop a save dialog.
     fn deliver(&mut self, name: &str, mime: &str, text: &str) -> Result<(), String>;
     fn poll_opened(&mut self) -> Option<Result<Opened, String>>;
+    /// Starts choosing a picture (PNG or JPEG) for a texture. The bytes arrive later through
+    /// [`Host::poll_image`]. Hosts without files do nothing.
+    fn choose_image(&mut self) {}
+    /// The picture chosen with [`Host::choose_image`]: its file name and bytes.
+    fn poll_image(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+        None
+    }
 }
 
 /// For tests and headless use: no files at all.

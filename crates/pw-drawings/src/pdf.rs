@@ -1,13 +1,15 @@
 //! PDF export of the drawing set: one A3 landscape sheet per drawing, each at a standard scale,
 //! with a notes panel and a title block.
 //!
-//! The PDF is written by hand (no dependency): vector lines and fills, and the standard Helvetica
-//! font every PDF reader has. Every byte of the file is ASCII, so it can travel as text.
+//! The PDF is written by hand: vector lines and fills, and IBM Plex Sans, Sans SemiBold and Mono
+//! embedded whole (compressed, then ASCII85-encoded), so sheets print in the app's type on any
+//! reader. Text uses WinAnsi encoding. Every byte of the file is ASCII, so it can travel as text.
 
 use std::fmt::Write;
 
 use pw_geom::Vec2;
 
+use crate::fonts::Face;
 use crate::{Ink, Shape, Sheet, bounds};
 
 /// A3 landscape, millimetres.
@@ -44,45 +46,45 @@ pub fn choose_scale(size: Vec2, room: Vec2) -> f64 {
         .unwrap_or(SCALES[SCALES.len() - 1])
 }
 
-/// Helvetica advance widths (per 1000 em) for ASCII 32–126, from the standard AFM.
-const HELVETICA: [u16; 95] = [
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556,
-    556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278,
-    500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469,
-    556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500,
-    278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+/// WinAnsi bytes 0x80–0x9F and the characters they stand for (0 where the code is unused).
+const WIN_ANSI_HIGH: [char; 32] = [
+    '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0', '‘', '’', '“',
+    '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
 ];
 
-/// A character as a byte of the PDF's WinAnsi encoding, with its width.
-fn win_ansi(c: char) -> (u8, u16) {
-    let code = c as u32;
-    match c {
-        ' '..='~' => (code as u8, HELVETICA[(code - 32) as usize]),
-        // Thin and no-break spaces (used as thousands separators) print as plain spaces.
-        '\u{2009}' | '\u{202F}' | '\u{00A0}' => (b' ', 278),
-        '\u{2212}' => (b'-', 333),
-        '²' => (0xB2, 333),
-        '·' => (0xB7, 278),
-        '×' => (0xD7, 584),
-        '–' => (0x96, 556),
-        '—' => (0x97, 1000),
-        '‘' => (0x91, 222),
-        '’' => (0x92, 222),
-        '“' => (0x93, 333),
-        '”' => (0x94, 333),
-        '°' => (0xB0, 400),
-        '\u{00A1}'..='\u{00FF}' => (code as u8, 556),
-        _ => (b'?', 556),
+/// The character a WinAnsi byte stands for.
+fn win_ansi_char(b: u8) -> char {
+    match b {
+        0x80..=0x9F => WIN_ANSI_HIGH[(b - 0x80) as usize],
+        _ => char::from(b),
     }
 }
 
-/// A PDF string literal (ASCII only: other bytes as octal escapes) and the text's width at `size`.
-fn pdf_text(s: &str, size: f64) -> (String, f64) {
+/// A character as a byte of the PDF's WinAnsi encoding.
+fn win_ansi(c: char) -> u8 {
+    let code = c as u32;
+    match c {
+        ' '..='~' => code as u8,
+        // Thin and no-break spaces (used as thousands separators) print as plain spaces.
+        '\u{2009}' | '\u{202F}' | '\u{00A0}' => b' ',
+        '\u{2212}' => b'-',
+        '\u{00A1}'..='\u{00FF}' => code as u8,
+        _ => WIN_ANSI_HIGH
+            .iter()
+            .position(|&h| h == c && h != '\0')
+            .map_or(b'?', |i| 0x80 + i as u8),
+    }
+}
+
+/// A PDF string literal (ASCII only: other bytes as octal escapes) and the text's width at `size`
+/// in `face`.
+fn pdf_text(s: &str, size: f64, face: Face) -> (String, f64) {
+    let m = face.metrics();
     let mut out = String::from("(");
     let mut w = 0.0;
     for c in s.chars() {
-        let (b, adv) = win_ansi(c);
-        w += adv as f64 * size / 1000.0;
+        let b = win_ansi(c);
+        w += f64::from(m.width(win_ansi_char(b))) * size / 1000.0;
         match b {
             b'(' | b')' | b'\\' => {
                 out.push('\\');
@@ -96,6 +98,73 @@ fn pdf_text(s: &str, size: f64) -> (String, f64) {
     }
     out.push(')');
     (out, w)
+}
+
+/// ASCII85 (base-85, `~>` at the end), so binary font data stays ASCII.
+fn ascii85(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 5 / 4 + 8);
+    let mut col = 0;
+    for chunk in data.chunks(4) {
+        let mut buf = [0u8; 4];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let mut v = u32::from_be_bytes(buf);
+        if chunk.len() == 4 && v == 0 {
+            out.push('z');
+            col += 1;
+        } else {
+            let mut digits = [0u8; 5];
+            for d in digits.iter_mut().rev() {
+                *d = (v % 85) as u8 + b'!';
+                v /= 85;
+            }
+            for d in &digits[..chunk.len() + 1] {
+                out.push(*d as char);
+            }
+            col += chunk.len() + 1;
+        }
+        if col >= 75 {
+            out.push('\n');
+            col = 0;
+        }
+    }
+    out.push_str("~>");
+    out
+}
+
+/// The three PDF objects that embed one face: font dictionary, descriptor and font file.
+/// `first` is the dictionary's object number.
+fn font_objects(face: Face, first: usize) -> [String; 3] {
+    let m = face.metrics();
+    let widths: Vec<String> = (32u8..=255)
+        .map(|b| m.width(win_ansi_char(b)).to_string())
+        .collect();
+    let name = face.pdf_name();
+    let flags = if face == Face::Mono { 33 } else { 32 };
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(face.bytes(), 9);
+    let data = ascii85(&packed);
+    [
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{name} /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {} 0 R /Encoding /WinAnsiEncoding >>",
+            widths.join(" "),
+            first + 1
+        ),
+        format!(
+            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 {} 0 R >>",
+            m.em(m.bbox[0]),
+            m.em(m.bbox[1]),
+            m.em(m.bbox[2]),
+            m.em(m.bbox[3]),
+            m.em(m.ascent),
+            m.em(m.descent),
+            m.em(m.cap_height),
+            first + 2
+        ),
+        format!(
+            "<< /Length {} /Length1 {} /Filter [/ASCII85Decode /FlateDecode] >>\nstream\n{data}\nendstream",
+            data.len() + 1,
+            face.bytes().len()
+        ),
+    ]
 }
 
 struct Page {
@@ -158,12 +227,12 @@ impl Page {
     /// Text centred on `at` (page mm) or starting there, turned `angle` radians clockwise (as on
     /// the plan).
     #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, at: Vec2, s: &str, size_mm: f64, angle: f64, bold: bool, c: Rgb, centred: bool) {
+    fn text(&mut self, at: Vec2, s: &str, size_mm: f64, angle: f64, face: Face, c: Rgb, centred: bool) {
         if s.is_empty() {
             return;
         }
         let size = size_mm * PT;
-        let (lit, w) = pdf_text(s, size);
+        let (lit, w) = pdf_text(s, size, face);
         let (x, y) = self.xy(at);
         // The plan turns clockwise for positive angles with y down; PDF's y is up.
         let (sn, cs) = (-angle).sin_cos();
@@ -180,7 +249,11 @@ impl Page {
             c.0,
             c.1,
             c.2,
-            if bold { "F2" } else { "F1" },
+            match face {
+                Face::Sans => "F1",
+                Face::SansSemiBold => "F2",
+                Face::Mono => "F3",
+            },
             -sn
         );
     }
@@ -198,6 +271,8 @@ fn weight(ink: Ink) -> (f64, Rgb, bool) {
         Ink::Electrical => (0.25, INK, false),
         Ink::Circuit => (0.18, MUTED, true),
         Ink::Dimension => (0.13, MUTED, false),
+        Ink::Beyond => (0.13, MUTED, false),
+        Ink::Cut => (0.35, INK, false),
         Ink::Sheet => (0.35, INK, false),
         Ink::Floor | Ink::Fill | Ink::Caption | Ink::Label => (0.18, INK, false),
     }
@@ -214,8 +289,10 @@ fn text_size(ink: Ink, model: f64, scale: f64) -> f64 {
 }
 
 fn draw(page: &mut Page, shapes: &[Shape], map: &dyn Fn(Vec2) -> Vec2, scale: f64) {
-    for s in shapes {
+    let shapes = crate::explode(shapes);
+    for s in shapes.iter() {
         match s {
+            Shape::Dimension { .. } => {} // already exploded above
             Shape::Polygon { pts, ink } => {
                 let pts: Vec<Vec2> = pts.iter().map(|p| map(*p)).collect();
                 let c = match ink {
@@ -265,13 +342,19 @@ fn draw(page: &mut Page, shapes: &[Shape], map: &dyn Fn(Vec2) -> Vec2, scale: f6
                 mono,
             } => {
                 let c = if *ink == Ink::Dimension { MUTED } else { INK };
-                let bold = *ink == Ink::Caption && !mono;
+                let face = if *mono {
+                    Face::Mono
+                } else if *ink == Ink::Caption {
+                    Face::SansSemiBold
+                } else {
+                    Face::Sans
+                };
                 page.text(
                     map(*at),
                     text,
                     text_size(*ink, *size, scale),
                     *angle,
-                    bold,
+                    face,
                     c,
                     true,
                 );
@@ -328,13 +411,13 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
         );
     }
     let small = |page: &mut Page, x: f64, y: f64, t: &str| {
-        page.text(Vec2::new(x, y), t, 2.0, 0.0, false, MUTED, false)
+        page.text(Vec2::new(x, y), t, 2.0, 0.0, Face::Sans, MUTED, false)
     };
-    let big = |page: &mut Page, x: f64, y: f64, t: &str, bold: bool| {
-        page.text(Vec2::new(x, y), t, 3.6, 0.0, bold, INK, false)
+    let big = |page: &mut Page, x: f64, y: f64, t: &str, face: Face| {
+        page.text(Vec2::new(x, y), t, 3.6, 0.0, face, INK, false)
     };
     small(&mut page, cols[0] + 3.0, by + 5.0, "Project");
-    big(&mut page, cols[0] + 3.0, by + 12.5, project, true);
+    big(&mut page, cols[0] + 3.0, by + 12.5, project, Face::SansSemiBold);
     small(
         &mut page,
         cols[0] + 3.0,
@@ -342,13 +425,19 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
         &format!("{date} · drawn with Planwright"),
     );
     small(&mut page, cols[1] + 3.0, by + 5.0, "Drawing");
-    big(&mut page, cols[1] + 3.0, by + 12.5, &sheet.title, true);
+    big(
+        &mut page,
+        cols[1] + 3.0,
+        by + 12.5,
+        &sheet.title,
+        Face::SansSemiBold,
+    );
     page.text(
         Vec2::new(cols[1] + 3.0, by + 20.5),
         &sheet.subtitle,
         2.6,
         0.0,
-        false,
+        Face::Sans,
         INK,
         false,
     );
@@ -358,7 +447,7 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
         cols[2] + 3.0,
         by + 13.5,
         &format!("1:{scale:.0}"),
-        false,
+        Face::Mono,
     );
     small(&mut page, cols[3] + 3.0, by + 5.0, "Sheet");
     big(
@@ -366,14 +455,14 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
         cols[3] + 3.0,
         by + 13.5,
         &format!("{n} of {total}"),
-        false,
+        Face::Mono,
     );
 
     small(&mut page, nx + 4.0, MARGIN + 6.0, "Notes");
     let mut y = MARGIN + 13.0;
     for line in &sheet.notes {
         for chunk in wrap(line, 40) {
-            page.text(Vec2::new(nx + 4.0, y), &chunk, 2.4, 0.0, false, INK, false);
+            page.text(Vec2::new(nx + 4.0, y), &chunk, 2.4, 0.0, Face::Sans, INK, false);
             y += 4.2;
         }
         y += 1.5;
@@ -421,25 +510,26 @@ fn wrap(s: &str, n: usize) -> Vec<String> {
 /// The whole drawing set as a PDF (ASCII text). `project` and `date` go into every title block.
 pub fn to_pdf(sheets: &[Sheet], project: &str, date: &str) -> String {
     let mut objects: Vec<String> = Vec::new();
-    // 1 catalog, 2 pages, 3 Helvetica, 4 Helvetica-Bold, then a page and its contents per sheet.
+    // 1 catalog, 2 pages, 3–11 the three embedded faces (font, descriptor, file each), then a page
+    // and its contents per sheet.
+    const FIRST_PAGE: usize = 12;
     let n = sheets.len();
-    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 5 + 2 * i)).collect();
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", FIRST_PAGE + 2 * i)).collect();
     objects.push("<< /Type /Catalog /Pages 2 0 R >>".into());
     objects.push(format!(
         "<< /Type /Pages /Kids [{}] /Count {n} >>",
         kids.join(" ")
     ));
-    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
-    objects.push(
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into(),
-    );
+    for (k, face) in Face::ALL.into_iter().enumerate() {
+        objects.extend(font_objects(face, 3 + 3 * k));
+    }
     for (i, sh) in sheets.iter().enumerate() {
         let content = sheet_page(sh, project, date, i + 1, n);
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 6 0 R /F3 9 0 R >> >> /Contents {} 0 R >>",
             PAGE_W * PT,
             PAGE_H * PT,
-            6 + 2 * i
+            FIRST_PAGE + 1 + 2 * i
         ));
         objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -461,7 +551,7 @@ pub fn to_pdf(sheets: &[Sheet], project: &str, date: &str) -> String {
         out,
         "trailer\n<< /Size {} /Root 1 0 R /Info << /Producer (Planwright) /Title {} >> >>\nstartxref\n{xref}\n%%EOF\n",
         objects.len() + 1,
-        pdf_text(project, 1.0).0
+        pdf_text(project, 1.0, Face::Sans).0
     );
     out
 }
@@ -503,7 +593,7 @@ mod tests {
             .parse()
             .unwrap();
         let table = &pdf[xref_at..];
-        for (i, line) in table.lines().skip(3).take(8).enumerate() {
+        for (i, line) in table.lines().skip(3).take(15).enumerate() {
             let off: usize = line[..10].parse().unwrap();
             assert!(
                 pdf[off..].starts_with(&format!("{} 0 obj", i + 1)),
@@ -519,5 +609,27 @@ mod tests {
             assert!(pdf[start + len..].starts_with("endstream"));
         }
         assert!(pdf.contains("\\262")); // ² in WinAnsi
+        // The three Plex faces are embedded, not referenced.
+        assert_eq!(pdf.matches("/FontFile2").count(), 3);
+        assert!(!pdf.contains("Helvetica"));
+    }
+
+    #[test]
+    fn ascii85_round_trips() {
+        // Known vector from the PDF reference's description of ASCII85.
+        assert_eq!(ascii85(b"Man "), "9jqo^~>");
+        assert_eq!(ascii85(&[0, 0, 0, 0]), "z~>");
+        assert_eq!(ascii85(b"M"), "9`~>");
+    }
+
+    #[test]
+    fn mono_numbers_are_wider_than_sans_ones_but_all_measure() {
+        let (_, sans) = pdf_text("1 000 mm", 10.0, Face::Sans);
+        let (_, mono) = pdf_text("1 000 mm", 10.0, Face::Mono);
+        assert!(sans > 0.0 && mono > 0.0);
+        assert!(
+            (mono - 8.0 * 6.0).abs() < 1e-9,
+            "Plex Mono is 600 units wide: {mono}"
+        );
     }
 }
