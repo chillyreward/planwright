@@ -21,7 +21,7 @@ mod sheets;
 pub mod svg;
 pub use elevation::{Elevation, elevation, elevation_faces};
 pub use section::{Section, cabinet_sections, cut_at, sections_sheet};
-pub use sheets::{Sheet, drawing_set};
+pub use sheets::{Column, Sheet, Table, TableRow, drawing_set};
 
 /// What a shape represents; each renderer picks the colour and line weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

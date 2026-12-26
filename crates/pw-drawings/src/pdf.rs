@@ -10,7 +10,7 @@ use std::fmt::Write;
 use pw_geom::Vec2;
 
 use crate::fonts::Face;
-use crate::{Ink, Shape, Sheet, bounds};
+use crate::{Ink, Shape, Sheet, Table, TableRow, bounds};
 
 /// A3 landscape, millimetres.
 pub const PAGE_W: f64 = 420.0;
@@ -374,7 +374,11 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
     let centre_model = (lo + hi) * 0.5;
     let centre_page = Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let map = move |p: Vec2| centre_page + (p - centre_model) * (1.0 / scale);
-    draw(&mut page, &sheet.shapes, &map, scale);
+    let is_table = sheet.table.is_some();
+    match &sheet.table {
+        Some(t) => draw_table(&mut page, t),
+        None => draw(&mut page, &sheet.shapes, &map, scale),
+    }
 
     // Frame, notes panel and title block.
     let frame = [
@@ -446,7 +450,11 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
         &mut page,
         cols[2] + 3.0,
         by + 13.5,
-        &format!("1:{scale:.0}"),
+        &if is_table {
+            "—".to_owned()
+        } else {
+            format!("1:{scale:.0}")
+        },
         Face::Mono,
     );
     small(&mut page, cols[3] + 3.0, by + 5.0, "Sheet");
@@ -467,8 +475,16 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
         }
         y += 1.5;
     }
-    // A scale bar: one metre at the sheet's scale, in 4 parts.
-    let bar = 1000.0 / scale;
+    if is_table {
+        return page.ops;
+    }
+    // A scale bar in 4 parts: one metre at the sheet's scale, or the largest of 500, 200 and
+    // 100 mm that fits the notes panel.
+    let length = [1000.0, 500.0, 200.0, 100.0]
+        .into_iter()
+        .find(|m| m / scale <= NOTES_W - 16.0)
+        .unwrap_or(100.0);
+    let bar = length / scale;
     let (bx, bby) = (nx + 4.0, by - 10.0);
     for i in 0..4 {
         let xa = bx + bar * i as f64 / 4.0;
@@ -484,8 +500,118 @@ fn sheet_page(sheet: &Sheet, project: &str, date: &str, n: usize, total: usize) 
         page.stroke(&seg, true, 0.18, INK, false);
     }
     small(&mut page, bx, bby - 2.5, "0");
-    small(&mut page, bx + bar - 1.5, bby - 2.5, "1 m");
+    let label = if length >= 1000.0 {
+        "1 m".to_owned()
+    } else {
+        format!("{length:.0} mm")
+    };
+    small(&mut page, bx + bar - 1.5, bby - 2.5, &label);
     page.ops
+}
+
+/// Table rows: height and text size (mm).
+const ROW_H: f64 = 5.4;
+const TABLE_TEXT: f64 = 2.5;
+
+/// How many rows fit on one page under the header row.
+fn rows_per_page() -> usize {
+    let (_, y0, _, y1) = drawing_area();
+    ((y1 - y0 - 12.0) / ROW_H).floor().max(1.0) as usize - 1
+}
+
+/// Shortens text to fit `width` mm in `face`, ending it with an ellipsis.
+fn fit(text: &str, width: f64, face: Face) -> String {
+    let size = TABLE_TEXT * PT;
+    let w = |t: &str| pdf_text(t, size, face).1 / PT;
+    if w(text) <= width {
+        return text.to_owned();
+    }
+    let mut out: String = text.to_owned();
+    while !out.is_empty() && w(&format!("{out}…")) > width {
+        out.pop();
+    }
+    format!("{}…", out.trim_end())
+}
+
+fn draw_table(page: &mut Page, t: &Table) {
+    let (x0, y0, x1, _) = drawing_area();
+    let (left, right) = (x0 + 6.0, x1 - 6.0);
+    let total: f64 = t.columns.iter().map(|c| c.weight.max(0.0)).sum::<f64>().max(1e-9);
+    let mut edges = vec![left];
+    for c in &t.columns {
+        let last = edges.last().copied().unwrap_or(left);
+        edges.push(last + (right - left) * c.weight.max(0.0) / total);
+    }
+    let cell = |page: &mut Page, row: &[String], y: f64, strong: bool, header: bool| {
+        for (k, c) in t.columns.iter().enumerate() {
+            let (a, b) = (edges[k] + 1.2, edges[k + 1] - 1.2);
+            let text = row.get(k).map(String::as_str).unwrap_or("");
+            let face = if header || strong {
+                Face::SansSemiBold
+            } else if c.numeric {
+                Face::Mono
+            } else {
+                Face::Sans
+            };
+            let shown = fit(text, b - a, face);
+            let colour = if header { MUTED } else { INK };
+            if c.numeric {
+                let w = pdf_text(&shown, TABLE_TEXT * PT, face).1 / PT;
+                page.text(Vec2::new(b - w, y), &shown, TABLE_TEXT, 0.0, face, colour, false);
+            } else {
+                page.text(Vec2::new(a, y), &shown, TABLE_TEXT, 0.0, face, colour, false);
+            }
+        }
+    };
+    let titles: Vec<String> = t.columns.iter().map(|c| c.title.clone()).collect();
+    let mut y = y0 + 8.0;
+    cell(page, &titles, y, false, true);
+    page.stroke(
+        &[Vec2::new(left, y + 2.6), Vec2::new(right, y + 2.6)],
+        false,
+        0.35,
+        INK,
+        false,
+    );
+    for r in &t.rows {
+        y += ROW_H;
+        if r.strong {
+            page.stroke(
+                &[Vec2::new(left, y - 3.4), Vec2::new(right, y - 3.4)],
+                false,
+                0.25,
+                INK,
+                false,
+            );
+        }
+        cell(page, &r.cells, y, r.strong, false);
+    }
+}
+
+/// Sheets with long tables become several pages, titled "… (2 of 3)", the header repeated.
+fn paginate(sheets: &[Sheet]) -> Vec<Sheet> {
+    let per = rows_per_page();
+    let mut out = Vec::new();
+    for s in sheets {
+        match &s.table {
+            Some(t) if t.rows.len() > per => {
+                let chunks: Vec<&[TableRow]> = t.rows.chunks(per).collect();
+                let n = chunks.len();
+                for (k, rows) in chunks.into_iter().enumerate() {
+                    out.push(Sheet {
+                        title: format!("{} ({} of {n})", s.title, k + 1),
+                        table: Some(Table {
+                            columns: t.columns.clone(),
+                            rows: rows.to_vec(),
+                        }),
+                        ..s.clone()
+                    });
+                }
+            }
+            _ => out.push(s.clone()),
+        }
+    }
+    out
 }
 
 /// Breaks a line into chunks of at most `n` characters at spaces.
@@ -509,6 +635,8 @@ fn wrap(s: &str, n: usize) -> Vec<String> {
 
 /// The whole drawing set as a PDF (ASCII text). `project` and `date` go into every title block.
 pub fn to_pdf(sheets: &[Sheet], project: &str, date: &str) -> String {
+    let sheets = paginate(sheets);
+    let sheets = sheets.as_slice();
     let mut objects: Vec<String> = Vec::new();
     // 1 catalog, 2 pages, 3–11 the three embedded faces (font, descriptor, file each), then a page
     // and its contents per sheet.
@@ -579,6 +707,7 @@ mod tests {
                 ink: Ink::Wall,
             }],
             notes: vec!["(brackets) and \\ backslash".into()],
+            table: None,
         };
         let pdf = to_pdf(&[sheet.clone(), sheet], "Test", "2026-12-26");
         assert!(pdf.is_ascii());
@@ -612,6 +741,34 @@ mod tests {
         // The three Plex faces are embedded, not referenced.
         assert_eq!(pdf.matches("/FontFile2").count(), 3);
         assert!(!pdf.contains("Helvetica"));
+    }
+
+    #[test]
+    fn a_long_table_runs_over_pages_with_its_header() {
+        let rows: Vec<TableRow> = (0..100)
+            .map(|i| TableRow::plain(vec![format!("Part {i}"), i.to_string()]))
+            .collect();
+        let sheet = Sheet {
+            title: "Cut list".into(),
+            subtitle: String::new(),
+            shapes: Vec::new(),
+            notes: Vec::new(),
+            table: Some(Table {
+                columns: vec![
+                    crate::Column::text("Part", 3.0),
+                    crate::Column::number("Qty", 1.0),
+                ],
+                rows,
+            }),
+        };
+        let pages = paginate(std::slice::from_ref(&sheet));
+        let per = rows_per_page();
+        assert_eq!(pages.len(), 100usize.div_ceil(per));
+        assert!(pages[0].title.ends_with(&format!("(1 of {})", pages.len())));
+        let total: usize = pages.iter().map(|p| p.table.as_ref().unwrap().rows.len()).sum();
+        assert_eq!(total, 100);
+        let pdf = to_pdf(&[sheet], "Test", "2026-12-26");
+        assert!(pdf.contains("(Part 99)"));
     }
 
     #[test]

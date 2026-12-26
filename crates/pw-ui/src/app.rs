@@ -32,6 +32,8 @@ enum Layout {
     Plan,
     Split,
     Model,
+    /// Cut list, sheet layouts and the quote.
+    Production,
 }
 
 pub struct PlanwrightApp {
@@ -50,6 +52,9 @@ pub struct PlanwrightApp {
     notice_revision: u64,
     /// The material waiting for the picture being chosen.
     texture_for: Option<String>,
+    production: crate::production::ProductionView,
+    /// The next file opened is a price list, not a design.
+    importing_prices: bool,
 }
 
 enum Pending {
@@ -74,6 +79,7 @@ impl PlanwrightApp {
         let layout = match cc.storage.and_then(|s| s.get_string(LAYOUT)).as_deref() {
             Some("split") => Layout::Split,
             Some("3d") => Layout::Model,
+            Some("production") => Layout::Production,
             _ => Layout::Plan,
         };
         let session_rev = session.revision();
@@ -89,6 +95,8 @@ impl PlanwrightApp {
             confirm_discard: None,
             notice_revision: session_rev,
             texture_for: None,
+            production: Default::default(),
+            importing_prices: false,
         }
     }
 
@@ -183,6 +191,20 @@ impl PlanwrightApp {
 
     fn poll_files(&mut self) {
         if let Some(result) = self.host.poll_opened() {
+            if std::mem::take(&mut self.importing_prices) {
+                match result.and_then(|o| {
+                    serde_json::from_str::<serde_json::Value>(&o.text)
+                        .map_err(|e| format!("{} is not a price list: {e}", o.name))
+                }) {
+                    Ok(list) => {
+                        if self.run("price.import", json!({ "list": list })).is_some() {
+                            self.notify("Price list replaced".to_owned());
+                        }
+                    }
+                    Err(e) => self.editor.message = Some((false, e)),
+                }
+                return;
+            }
             match result {
                 Ok(opened) => {
                     let name = opened.path.clone().unwrap_or(opened.name.clone());
@@ -343,7 +365,7 @@ impl PlanwrightApp {
                 }
             });
             ui.menu_button("View", |ui| {
-                for (l, label) in [(Layout::Plan, "Plan"), (Layout::Split, "Plan and 3D"), (Layout::Model, "3D")] {
+                for (l, label) in [(Layout::Plan, "Plan"), (Layout::Split, "Plan and 3D"), (Layout::Model, "3D"), (Layout::Production, "Cut list and quote")] {
                     if ui.radio(self.layout == l, label).clicked() {
                         self.layout = l;
                     }
@@ -366,6 +388,7 @@ impl PlanwrightApp {
                 (Layout::Plan, "Plan", "Draw and edit the floor plan"),
                 (Layout::Split, "Plan + 3D", "Edit the plan and see the model update beside it"),
                 (Layout::Model, "3D", "Look at and walk through the model"),
+                (Layout::Production, "Cut list & quote", "Cut list, sheet layouts, bill of materials and the quote"),
             ] {
                 if ui.selectable_label(self.layout == l, label).on_hover_text(tip).clicked() {
                     self.layout = l;
@@ -412,7 +435,7 @@ impl PlanwrightApp {
                     self.editor.set_tool(t);
                     // The tools draw on the plan: picking one while only the 3D view shows brings
                     // the plan back beside it.
-                    if self.layout == Layout::Model {
+                    if matches!(self.layout, Layout::Model | Layout::Production) {
                         self.layout = Layout::Split;
                     }
                 }
@@ -568,11 +591,31 @@ impl eframe::App for PlanwrightApp {
             let name = format!("{title} {}.{}", x.name, x.ext);
             self.export_with(x.command, x.params, x.key, &name, x.mime);
         }
+        if std::mem::take(&mut self.editor.price_import_request) {
+            self.importing_prices = true;
+            self.host.choose_open();
+        }
+        if self.layout == Layout::Production {
+            CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(TOKENS.paper)
+                        .inner_margin(Margin::symmetric(16, 10)),
+                )
+                .show(ui, |ui| {
+                    self.editor.refresh(&self.session);
+                    self.hover = None;
+                    self.production.show(ui, &mut self.session, &mut self.editor);
+                });
+            self.discard_dialog(ui);
+            return;
+        }
         CentralPanel::no_frame().show(ui, |ui| {
             self.editor.refresh(&self.session);
             let full = ui.available_rect_before_wrap();
             let half = full.width() / 2.0;
             let (plan, model) = match self.layout {
+                Layout::Production => (None, None),
                 Layout::Plan => (Some(full), None),
                 Layout::Model => (None, Some(full)),
                 Layout::Split => (
@@ -622,6 +665,7 @@ impl eframe::App for PlanwrightApp {
             Layout::Plan => "plan",
             Layout::Split => "split",
             Layout::Model => "3d",
+            Layout::Production => "production",
         };
         storage.set_string(LAYOUT, layout.to_owned());
     }

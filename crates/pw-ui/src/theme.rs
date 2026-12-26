@@ -47,6 +47,16 @@ pub const TOKENS: Tokens = Tokens {
     danger: Color32::from_rgb(0xA5, 0x1D, 0x2D),
 };
 
+/// Pale fills that tell neighbouring parts apart on sheet layouts (ink stays readable on all).
+pub const PART_FILLS: [Color32; 6] = [
+    Color32::from_rgb(0xE9, 0xE4, 0xD8),
+    Color32::from_rgb(0xDD, 0xE5, 0xE0),
+    Color32::from_rgb(0xE6, 0xDF, 0xE6),
+    Color32::from_rgb(0xE2, 0xE4, 0xEC),
+    Color32::from_rgb(0xEC, 0xE6, 0xDA),
+    Color32::from_rgb(0xDF, 0xE8, 0xE8),
+];
+
 /// Wall fill when a wall is hovered (graphite lifted towards the accent).
 pub fn hover_tint() -> Color32 {
     Color32::from_rgb(0x6B, 0x4A, 0x37)

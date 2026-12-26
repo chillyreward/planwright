@@ -13,6 +13,7 @@ pw-engine = { workspace = true }
 pw-topology = { workspace = true }
 pw-parametric = { workspace = true }
 pw-drawings = { workspace = true }
+pw-cutlist = { workspace = true }
 pw-mesh = { workspace = true }
 bytemuck = { workspace = true }
 eframe = { workspace = true }

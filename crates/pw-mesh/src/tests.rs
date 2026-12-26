@@ -362,6 +362,7 @@ fn a_picture_on_a_door_runs_with_its_grain() {
                 image: pw_doc::texture::data_url(&red_blue_png()).unwrap(),
                 size: [1000, 1000],
             }),
+            grain: None,
         },
     );
     let mut cab = Cabinet::standard(CabinetKind::Base, 600);

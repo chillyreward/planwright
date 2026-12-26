@@ -739,6 +739,7 @@ pub fn material_add(s: &mut Session, p: &Value) -> R {
             used_for,
             color,
             texture,
+            grain: p.get("grain").and_then(Value::as_bool),
         },
     );
     Ok(json!({ "material": id }))
@@ -788,6 +789,16 @@ pub fn material_update(s: &mut Session, p: &Value) -> R {
     }
     if let Some(c) = params::opt_str(p, "color") {
         m.color = c.trim().to_uppercase();
+    }
+    match p.get("grain") {
+        None => {}
+        Some(Value::Null) => m.grain = None,
+        Some(g) => {
+            m.grain = Some(
+                g.as_bool()
+                    .ok_or_else(|| CmdError::Refused("`grain` is true, false or null".into()))?,
+            );
+        }
     }
     match p.get("texture") {
         None => {}
