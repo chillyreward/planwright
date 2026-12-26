@@ -132,11 +132,17 @@ impl PlanwrightApp {
     }
 
     fn export_svg(&mut self) {
+        self.export("export.svg", "svg", "svg", "image/svg+xml", "");
+    }
+
+    /// Runs an export command and hands the file to the platform (a save dialog or a download).
+    /// Every export is text: SVG, an ASCII PDF, DXF and glTF with its data embedded.
+    fn export(&mut self, cmd: &str, key: &str, ext: &str, mime: &str, suffix: &str) {
         let title = self.file_name().trim_end_matches(".planwright").to_owned();
-        if let Some(r) = self.run("export.svg", json!({ "title": title })) {
-            let svg = r["svg"].as_str().unwrap_or_default().to_owned();
-            let name = format!("{title}.svg");
-            match self.host.deliver(&name, "image/svg+xml", &svg) {
+        if let Some(r) = self.run(cmd, json!({ "title": title })) {
+            let text = r[key].as_str().unwrap_or_default().to_owned();
+            let name = format!("{title}{suffix}.{ext}");
+            match self.host.deliver(&name, mime, &text) {
                 Ok(()) => self.notify(format!("Exported {name}")),
                 Err(e) => self.editor.message = Some((false, e)),
             }
@@ -286,6 +292,27 @@ impl PlanwrightApp {
                 if ui.button("Export plan as SVG").clicked() {
                     self.export_svg();
                 }
+                if ui
+                    .button("Export drawing set (PDF)")
+                    .on_hover_text("A3 sheets: plan, electrical layout and an elevation of every wall with cabinets or electrical points")
+                    .clicked()
+                {
+                    self.export("export.pdf", "pdf", "pdf", "application/pdf", " drawings");
+                }
+                if ui
+                    .button("Export drawings for CAD (DXF)")
+                    .on_hover_text("The same drawings at 1:1 in millimetres, on named layers")
+                    .clicked()
+                {
+                    self.export("export.dxf", "dxf", "dxf", "application/dxf", " drawings");
+                }
+                if ui
+                    .button("Export 3D model (glTF)")
+                    .on_hover_text("Opens in Blender, SketchUp importers and most 3D viewers")
+                    .clicked()
+                {
+                    self.export("export.gltf", "gltf", "gltf", "model/gltf+json", "");
+                }
             });
             ui.menu_button("Edit", |ui| {
                 let shortcut = ui.ctx().format_shortcut(&UNDO);
@@ -316,6 +343,9 @@ impl PlanwrightApp {
                 if ui.add(Button::new(label).shortcut_text("S")).clicked() {
                     self.editor.snap_on = !self.editor.snap_on;
                 }
+                if ui.checkbox(&mut self.editor.show_electrical, "Electrical points on the plan").changed() {
+                    self.editor.invalidate();
+                }
             });
             ui.add_space(16.0);
             ui.separator();
@@ -332,7 +362,8 @@ impl PlanwrightApp {
             ui.menu_button("Help", |ui| {
                 ui.set_max_width(380.0);
                 for line in [
-                    "Tools: V select · W wall · D door · N window · R room name · M measure.",
+                    "Tools: V select · W wall · D door · N window · R room name · K cabinet · U furniture · E electrical · M measure.",
+                    "Cabinets: pick a type and width, then click along a wall on the side it stands. Select a wall to fill it with cabinets or fit worktops. Select a cabinet to type its sizes; the units after it move along.",
                     "Walls: click corner to corner. Type a length and press Enter for an exact wall (3450, 3.45m, or 3450<90 for an angle). Double-click or Esc ends the run.",
                     "Snapping finds corners, midpoints, walls, 15° steps and the grid. Hold Alt to place freely; S turns snapping off.",
                     "Edit: drag corners, walls, doors and windows. Arrow keys nudge by 10 mm (Shift: one grid step). Double-click a wall to type its length.",
