@@ -1,0 +1,18 @@
+{
+  "note": "TODO(Lenny): sample numbers that only show how a quote is worked out. They are not real prices. Replace every one with your suppliers' prices, then use `price.import` in your designs.",
+  "currency": "KES",
+  "boards": [
+    { "material": "white-melamine", "thickness": 18, "perSheet": 1 },
+    { "material": "white-melamine", "thickness": 6, "perSheet": 1 }
+  ],
+  "banding": [
+    { "material": "white-melamine", "perMetre": 1 }
+  ],
+  "worktops": [
+    { "material": "oak-block", "perMetre": 1 }
+  ],
+  "hardware": { "hinge": 1, "runnerPair": 1, "handle": 1, "shelfPin": 1 },
+  "labour": { "perCabinet": 1, "perSheet": 1 },
+  "markupPercent": 0,
+  "vatPercent": 0
+}

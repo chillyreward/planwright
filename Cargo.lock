@@ -2554,6 +2554,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-cutlist"
+version = "0.1.0"
+dependencies = [
+ "pw-doc",
+ "pw-geom",
+ "pw-parametric",
+ "serde",
+]
+
+[[package]]
 name = "pw-doc"
 version = "0.1.0"
 dependencies = [
@@ -2580,6 +2590,7 @@ name = "pw-engine"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "pw-cutlist",
  "pw-doc",
  "pw-drawings",
  "pw-geom",
@@ -2634,6 +2645,7 @@ dependencies = [
  "egui",
  "log",
  "naga",
+ "pw-cutlist",
  "pw-doc",
  "pw-drawings",
  "pw-engine",

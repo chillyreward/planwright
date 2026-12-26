@@ -18,6 +18,59 @@ pub struct Sheet {
     pub shapes: Vec<Shape>,
     /// Lines for the notes box: a legend, or how to read the drawing.
     pub notes: Vec<String>,
+    /// A table printed instead of a drawing (cut lists, bills of materials, quotes). Long tables
+    /// run over as many pages as they need.
+    pub table: Option<Table>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Table {
+    pub columns: Vec<Column>,
+    pub rows: Vec<TableRow>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub title: String,
+    /// Share of the table's width (the weights are added up).
+    pub weight: f64,
+    /// Numbers: right-aligned, in the mono face.
+    pub numeric: bool,
+}
+
+impl Column {
+    pub fn text(title: &str, weight: f64) -> Self {
+        Self {
+            title: title.into(),
+            weight,
+            numeric: false,
+        }
+    }
+
+    pub fn number(title: &str, weight: f64) -> Self {
+        Self {
+            title: title.into(),
+            weight,
+            numeric: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableRow {
+    pub cells: Vec<String>,
+    /// Headings and totals: semibold, with a rule above.
+    pub strong: bool,
+}
+
+impl TableRow {
+    pub fn plain(cells: Vec<String>) -> Self {
+        Self { cells, strong: false }
+    }
+
+    pub fn strong(cells: Vec<String>) -> Self {
+        Self { cells, strong: true }
+    }
 }
 
 /// Elevation letters: A, B, … Z, then AA, AB.
@@ -45,6 +98,7 @@ pub fn drawing_set(doc: &DesignDocument, rooms: &[Room]) -> Vec<Sheet> {
             "Dashed outlines: wall units, above the cut.".into(),
             "Numbers on cabinets: their widths.".into(),
         ],
+        table: None,
     }];
     if !doc.electrical.is_empty() {
         let mut notes = vec!["Legend:".to_owned()];
@@ -75,6 +129,7 @@ pub fn drawing_set(doc: &DesignDocument, rooms: &[Room]) -> Vec<Sheet> {
                 },
             ),
             notes,
+            table: None,
         });
     }
     for (i, (wall, side, name)) in elevation_faces(doc, rooms).into_iter().enumerate() {
@@ -90,6 +145,7 @@ pub fn drawing_set(doc: &DesignDocument, rooms: &[Room]) -> Vec<Sheet> {
                     "Electrical points: h = height to their centre.".into(),
                     "Faint outlines: cabinets and furniture in front of the wall.".into(),
                 ],
+                table: None,
             });
         }
     }
@@ -112,6 +168,7 @@ pub fn drawing_set(doc: &DesignDocument, rooms: &[Room]) -> Vec<Sheet> {
                 "Dimensions in millimetres from the floor.".into(),
                 "Unit ids under each title.".into(),
             ],
+            table: None,
         });
     }
     sheets

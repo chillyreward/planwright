@@ -11,6 +11,7 @@ pw-geom = { workspace = true }
 pw-doc = { workspace = true }
 pw-topology = { workspace = true }
 pw-parametric = { workspace = true }
+pw-cutlist = { workspace = true }
 pw-drawings = { workspace = true }
 pw-mesh = { workspace = true }
 serde_json = { workspace = true }

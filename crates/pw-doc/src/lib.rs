@@ -11,6 +11,7 @@ use pw_geom::{Mm, PointMm};
 mod ids;
 mod invariants;
 pub mod items;
+pub mod production;
 pub mod texture;
 pub use ids::next_id;
 pub use invariants::{Violation, check, repair};
@@ -51,6 +52,9 @@ pub struct DesignDocument {
     /// Materials added to this design, beside the built-in ones (schema 3).
     #[serde(default)]
     pub materials: BTreeMap<String, MaterialDef>,
+    /// Sheet size, kerf and the price list for cut lists and quotes (schema 4).
+    #[serde(default)]
+    pub production: production::Production,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +165,7 @@ impl DesignDocument {
             items: BTreeMap::new(),
             electrical: BTreeMap::new(),
             materials: BTreeMap::new(),
+            production: production::Production::default(),
         }
     }
 
@@ -267,6 +272,15 @@ impl DesignDocument {
             .iter()
             .find(|(bid, ..)| *bid == id)
             .and_then(|(_, _, _, c)| parse_color(c))
+    }
+
+    /// Whether a board has a grain the cut list must respect (veneers and pictures of wood do;
+    /// plain melamine and lacquer can turn either way on the sheet).
+    pub fn material_has_grain(&self, id: &str) -> bool {
+        if let Some(m) = self.materials.get(id) {
+            return m.grain.unwrap_or(m.texture.is_some());
+        }
+        matches!(id, "oak-veneer" | "walnut-veneer")
     }
 
     /// A material's name, for drawings and lists.

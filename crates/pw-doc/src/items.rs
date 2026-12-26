@@ -339,6 +339,10 @@ pub struct MaterialDef {
     pub color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<crate::texture::TextureDef>,
+    /// Boards only: whether the cut list keeps parts' length along the sheet's length. Unset
+    /// means "if it has a picture".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<bool>,
 }
 
 /// Materials every design has without adding them. Their ids never change.

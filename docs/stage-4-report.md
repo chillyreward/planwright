@@ -34,11 +34,22 @@
 
 ![Walk through the kitchen](img/kitchen-walk.png)
 
+## Gaps closed after review (26 Dec)
+
+- **Textures you supply.** A material can carry a PNG or JPEG (`material.update` with `texture: { file | image, size: [w, h] }`, or "Add picture…" in the Materials panel). The picture is stored in the design as a data URL, so the file carries it on desktop and web. Boards map it in the item's own frame with the picture's width along the grain; floors tile in plan millimetres. Both renderers sample it (GPU: one mipmapped array texture; CPU: bilinear), and glTF exports embed it.
+- **Shadows.** One sun with a shadow map, the same map for both renderers: it is built on the CPU whenever the model changes and handed to the GPU packed in an RGBA8 image, so the app, the CLI pictures and the tests agree on every backend (WebGL2 included). With ceilings on, rooms are out of the sun, as they should be.
+- **Drawer boxes** are parts now: sides, front, back (carcass board) and a 6 mm bottom, sized for ball-bearing side-mount runners (13 mm a side, the longest standard runner that fits).
+- **Drilling** on the 32 mm system: shelf-pin holes under every shelf, hinge cups in every door (2 to 5 hinges by height), mounting-plate holes on the side the door hangs from. Holes are stored on their part, in the item's frame.
+- **A refused placement shows where it would have gone**, dashed red with a cross (never colour alone), and the status line says why.
+
+![Textures and shadows in the app](img/textures-and-shadows.png)
+
+![Web build (WebGL2): the 3D view with shadows](img/web-stage5.png)
+
 ## Known gaps
 
-- **Colours, not textures.** The plan said "textures you supply". Materials are flat colours for now; image textures need a UV pass in `pw-mesh` and a texture slot in the shader. Shadows are still missing too (from stage 3).
-- **Drawer boxes are not modelled**, only drawer fronts. Stage 6's cut list will need a runner-system choice.
-- **Hinge holes, shelf-pin holes and the 32 mm line** are not drilled into parts yet (dimensions are 32 mm-system friendly, nothing more).
-- **The ghost shows nothing when a spot is refused**; the status bar says why. A red outline would be clearer.
-- **Loose furniture may overlap other furniture** (chairs tuck under tables); it may not overlap walls or cabinets.
-- The web build was not built in this container (the wasm target could not be downloaded here); the GitHub Actions web job builds it on the PR.
+- **Loose furniture may overlap other furniture** on purpose (chairs tuck under tables); it may not overlap walls or cabinets.
+- Runner screw holes and carcass assembly holes (dowels or confirmat screws) are not drilled yet; only shelf pins and hinges are.
+- One sun only: no room lights or ambient occlusion. Pictures are mapped per board, not per veneer sheet, so neighbouring doors do not continue one figure.
+- Pictures are stored inside the design file. A design with several large photos becomes large; the browser keeps its autosave in local storage, which holds a few megabytes at most.
+- The 12-units-in-15-minutes check still needs your hands.

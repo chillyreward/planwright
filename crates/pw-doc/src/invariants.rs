@@ -42,6 +42,9 @@ pub fn check(doc: &DesignDocument) -> Vec<Violation> {
     let mut pairs: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut used: BTreeSet<&str> = BTreeSet::new();
 
+    for why in crate::production::problems(&doc.production) {
+        out.push(v(14, "production", why));
+    }
     if !(10..=1000).contains(&doc.meta.grid_size) {
         out.push(v(
             9,
@@ -567,6 +570,15 @@ pub fn repair(doc: &mut DesignDocument) -> Vec<String> {
         let id = first.subject.as_str();
         if id == "meta" {
             doc.meta.grid_size = doc.meta.grid_size.clamp(10, 1000);
+        } else if first.rule == 14 {
+            // Production settings a file cannot use: back to the standard ones, prices kept
+            // only where they make sense.
+            let prices = doc.production.prices.clone();
+            doc.production = crate::production::Production::default();
+            doc.production.prices = prices;
+            if !crate::production::problems(&doc.production).is_empty() {
+                doc.production.prices = Default::default();
+            }
         } else if first.rule == 9
             && doc.walls.contains_key(id)
             && doc.walls.get(id).is_some_and(|w| w.id == id)

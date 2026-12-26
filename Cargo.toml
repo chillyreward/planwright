@@ -15,6 +15,7 @@ pw-geom = { path = "crates/pw-geom" }
 pw-doc = { path = "crates/pw-doc" }
 pw-topology = { path = "crates/pw-topology" }
 pw-parametric = { path = "crates/pw-parametric" }
+pw-cutlist = { path = "crates/pw-cutlist" }
 pw-drawings = { path = "crates/pw-drawings" }
 pw-mesh = { path = "crates/pw-mesh" }
 pw-engine = { path = "crates/pw-engine" }

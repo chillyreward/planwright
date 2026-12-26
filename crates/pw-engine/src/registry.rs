@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{CmdError, Session, cmds, elec, items};
+use crate::{CmdError, Session, cmds, elec, items, production};
 
 /// One user-visible action.
 pub struct CommandSpec {
@@ -53,6 +53,65 @@ pub static COMMANDS: &[CommandSpec] = &[
         "thickness: mm (optional); height: mm (optional)",
         true,
         cmds::doc_set_defaults
+    ),
+    cmd!(
+        "production.set",
+        "Set sheet size, kerf and trim",
+        "sheet: [length, width] mm (2440 × 1220); kerf: mm (4); trim: mm per edge (10); bandingAllowance: mm per edge (30)",
+        true,
+        production::production_set
+    ),
+    cmd!(
+        "price.set",
+        "Change prices",
+        "currency: KES; boards: [{ material, thickness, perSheet | null }]; banding / worktops: [{ material, perMetre | null }]; hardware: { hinge, runnerPair, handle, shelfPin }; labour: { perCabinet, perSheet }; markupPercent; vatPercent — whole currency units",
+        true,
+        production::price_set
+    ),
+    cmd!("price.list", "Price list", "", false, production::price_list),
+    cmd!(
+        "price.import",
+        "Use a price list",
+        "file: path to a price list (.json) | list: the price list — replaces this design's list",
+        true,
+        production::price_import
+    ),
+    cmd!(
+        "price.export",
+        "Save the price list",
+        "path: file (optional; else returned as `json`)",
+        false,
+        production::price_export
+    ),
+    cmd!("cutlist.get", "Cut list", "", false, production::cutlist_get),
+    cmd!("quote.get", "Quote", "", false, production::quote_get),
+    cmd!(
+        "export.cutlist",
+        "Export cut list (CSV)",
+        "path: file (optional; else returned as `csv`)",
+        false,
+        production::export_cutlist_csv
+    ),
+    cmd!(
+        "export.bom",
+        "Export bill of materials (CSV)",
+        "path: file (optional)",
+        false,
+        production::export_bom_csv
+    ),
+    cmd!(
+        "export.quote",
+        "Export quote (CSV)",
+        "path: file (optional)",
+        false,
+        production::export_quote_csv
+    ),
+    cmd!(
+        "export.production",
+        "Export production pack (PDF)",
+        "path: file (optional); title: project name; date: YYYY-MM-DD — cut list, sheet layouts, bill of materials, quote",
+        false,
+        production::export_production_pdf
     ),
     cmd!("undo", "Undo", "", false, |s, _| s.step_back()),
     cmd!("redo", "Redo", "", false, |s, _| s.step_forward()),

@@ -207,6 +207,8 @@ pub struct Editor {
     pub export_request: Option<ExportRequest>,
     /// A panel asked for a picture for this material's texture; the app opens the picker.
     pub texture_request: Option<String>,
+    /// A panel asked to replace the price list with one from a file.
+    pub price_import_request: bool,
     /// The item or point the placing tools would add at the pointer, and whether it fits.
     place_ghost: Option<place::PlaceGhost>,
 }
@@ -233,6 +235,7 @@ impl Default for Editor {
             show_electrical: true,
             export_request: None,
             texture_request: None,
+            price_import_request: false,
             place_ghost: None,
         }
     }

@@ -13,6 +13,7 @@ mod cmds;
 mod elec;
 mod items;
 mod params;
+pub mod production;
 mod registry;
 pub mod snap;
 pub use cmds::opening_defaults;

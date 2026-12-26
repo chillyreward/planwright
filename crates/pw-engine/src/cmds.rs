@@ -476,7 +476,7 @@ pub fn export_json(s: &mut Session, _: &Value) -> R {
     Ok(json!({ "text": text }))
 }
 
-fn write_or_return(path: Option<&str>, key: &str, text: String) -> R {
+pub(crate) fn write_or_return(path: Option<&str>, key: &str, text: String) -> R {
     if let Some(path) = path {
         std::fs::write(path, &text).map_err(|e| CmdError::Refused(format!("could not write {path}: {e}")))?;
         return Ok(json!({ "path": path, "bytes": text.len() }));
@@ -509,7 +509,7 @@ pub fn export_elevation(s: &mut Session, p: &Value) -> R {
 
 /// Today's date (UTC) as YYYY-MM-DD, for title blocks. Falls back to an empty string where the
 /// platform has no clock.
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs()) as i64;

@@ -25,12 +25,19 @@
 
 ![Elevation sheet](img/stage5-sheet-elevation.png)
 
+## Gaps closed after review (26 Dec)
+
+- **PDFs print in IBM Plex** (Sans, SemiBold and Mono), embedded whole and compressed, like the app. Numbers and dimensions are in Plex Mono.
+- **DXF**: walls and cut boards get SOLID fills on their own layer (FILLS, so they can be switched off), and dimensions are real DIMENSION entities with their drawn look in anonymous blocks, which CAD programs can read and restyle. ezdxf's audit: 0 errors.
+- **Elevations show what stands in front of the wall** faintly: cabinets on the side walls in profile, furniture in the nearer half of the room.
+- **Cabinet sections**: every kind of cabinet in the design cut through its front, three to a sheet at 1:20, with the worktop over base units, drawer boxes, shelves, plinth set-back and the dimensions a carpenter needs. They end the drawing set.
+- **Elevation SVG from the app**: select a wall, "Export elevation (SVG)" for each face.
+
+![Cabinet sections sheet](img/stage5-sheet-sections.png)
+
 ## Known gaps
 
-- **PDF text is Helvetica**, not IBM Plex: embedding Plex needs a font subsetter. It reads fine but does not match the app.
-- **DXF has no hatches or fills**, only lines, arcs, circles and text; dimensions are plain lines and text, not CAD dimension entities.
-- **Elevations show only what is mounted on that face.** Furniture standing in the room and cabinets on the facing wall are not drawn behind.
-- **No cabinet section drawings** (a carpenter often wants one through a base and a wall unit). That fits naturally with stage 6's cut list.
+- Fonts are embedded whole, not subset: each PDF carries about 130 KB of fonts.
+- DXF fills are SOLID triangles (R12 has no hatch); dimension text height is fixed, not a CAD dimension style.
 - **Electrical suggestions** (heights and spacing by rule) are stage 7.
-- SVG export of the plan exists; there is no SVG of elevations from the menu yet (the command `export.elevation` does it).
-- The web build was not built in this container; the GitHub Actions web job builds it on the PR.
+- Opening the DXF in a real CAD program, and a carpenter and an electrician reading the PDF set, still need you.
