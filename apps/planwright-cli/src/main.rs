@@ -3,7 +3,8 @@
 //! ```text
 //! planwright-cli run --script plan.json [--open in.planwright] [--save out.planwright] [--export plan.svg]
 //! planwright-cli exec <command> [json-params] [--open file] [--save file]
-//! planwright-cli export <file.planwright> --svg plan.svg
+//! planwright-cli export <file.planwright> --svg plan.svg [--pdf set.pdf] [--dxf set.dxf] [--gltf model.gltf] [--title "Client name"]
+//!     [--production pack.pdf] [--cutlist parts.csv] [--bom bom.csv] [--quote quote.csv]
 //! planwright-cli render <file.planwright> --png view.png [view options]
 //! planwright-cli info <file.planwright>
 //! planwright-cli commands
@@ -65,6 +66,21 @@ fn finish(s: &mut Session, args: &[String]) -> Result<Vec<String>, String> {
     if let Some(path) = flag(args, "--export").or_else(|| flag(args, "--svg")) {
         exec(s, "export.svg", json!({ "path": path }))?;
         done.push(format!("exported {path}"));
+    }
+    let title = flag(args, "--title").unwrap_or("Untitled design");
+    for (opt, cmd) in [
+        ("--pdf", "export.pdf"),
+        ("--dxf", "export.dxf"),
+        ("--gltf", "export.gltf"),
+        ("--production", "export.production"),
+        ("--cutlist", "export.cutlist"),
+        ("--bom", "export.bom"),
+        ("--quote", "export.quote"),
+    ] {
+        if let Some(path) = flag(args, opt) {
+            exec(s, cmd, json!({ "path": path, "title": title }))?;
+            done.push(format!("exported {path}"));
+        }
     }
     if let Some(path) = flag(args, "--png") {
         let tris = render_png(s, path, args)?;

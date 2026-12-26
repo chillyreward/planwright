@@ -1,4 +1,4 @@
-//! SVG export of a plan. Units are millimetres, so the file measures true at 1:1.
+//! SVG export of a plan or an elevation. Units are millimetres, so the file measures true at 1:1.
 
 use std::fmt::Write;
 
@@ -39,6 +39,18 @@ fn pt(p: Vec2) -> String {
     format!("{:.1},{:.1}", p.x, p.y)
 }
 
+/// Line weight (mm), colour and dash pattern for a stroke of each kind.
+fn stroke(ink: Ink, style: &SvgStyle) -> (f64, &'static str, String) {
+    let dashed = r#" stroke-dasharray="60 40""#.to_owned();
+    match ink {
+        Ink::Window | Ink::Front | Ink::ItemAbove => (10.0, style.ink, String::new()),
+        Ink::Item | Ink::Electrical => (12.0, style.ink, String::new()),
+        Ink::Dimension | Ink::Beyond => (6.0, style.muted, String::new()),
+        Ink::Swing | Ink::Circuit => (8.0, style.muted, dashed),
+        _ => (18.0, style.ink, String::new()),
+    }
+}
+
 /// The shapes as a standalone SVG document. `title` goes into `<title>` for screen readers.
 pub fn to_svg(shapes: &[Shape], title: &str, style: &SvgStyle) -> String {
     let (lo, hi) = bounds(shapes).unwrap_or((Vec2::new(0.0, 0.0), Vec2::new(1000.0, 1000.0)));
@@ -61,23 +73,58 @@ pub fn to_svg(shapes: &[Shape], title: &str, style: &SvgStyle) -> String {
         r#"<rect x="{x:.0}" y="{y:.0}" width="{w:.0}" height="{h:.0}" fill="{}"/>"#,
         style.paper
     );
-    for shape in shapes {
+    let shapes = crate::explode(shapes);
+    for shape in shapes.iter() {
         match shape {
+            Shape::Dimension { .. } => {} // already exploded above
             Shape::Polygon { pts, ink } => {
-                let fill = if *ink == Ink::Floor {
-                    style.floor
-                } else {
-                    style.ink
+                let fill = match ink {
+                    Ink::Floor => style.floor,
+                    Ink::Fill => "#FFFFFF",
+                    _ => style.ink,
                 };
                 let d: Vec<String> = pts.iter().map(|p| pt(*p)).collect();
                 let _ = writeln!(s, r#"<polygon points="{}" fill="{fill}"/>"#, d.join(" "));
             }
             Shape::Line { a, b, ink } => {
-                let wgt = if *ink == Ink::Window { 12.0 } else { 18.0 };
+                let (wgt, colour, dash) = stroke(*ink, style);
                 let _ = writeln!(
                     s,
-                    r#"<line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="{}" stroke-width="{wgt}"/>"#,
-                    a.x, a.y, b.x, b.y, style.ink
+                    r#"<line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="{colour}" stroke-width="{wgt}"{dash}/>"#,
+                    a.x, a.y, b.x, b.y
+                );
+            }
+            Shape::Polyline {
+                pts,
+                closed,
+                dashed,
+                ink,
+            } => {
+                let (wgt, colour, dash) = stroke(*ink, style);
+                let dash = if *dashed {
+                    r#" stroke-dasharray="60 40""#.to_owned()
+                } else {
+                    dash
+                };
+                let tag = if *closed { "polygon" } else { "polyline" };
+                let d: Vec<String> = pts.iter().map(|p| pt(*p)).collect();
+                let _ = writeln!(
+                    s,
+                    r#"<{tag} points="{}" fill="none" stroke="{colour}" stroke-width="{wgt}" stroke-linejoin="round"{dash}/>"#,
+                    d.join(" ")
+                );
+            }
+            Shape::Arc {
+                c,
+                r,
+                sweep,
+                ink: Ink::Electrical,
+                ..
+            } if sweep.abs() >= std::f64::consts::TAU - 1e-9 => {
+                let _ = writeln!(
+                    s,
+                    r##"<circle cx="{:.1}" cy="{:.1}" r="{r:.1}" fill="#FFFFFF" stroke="{}" stroke-width="12"/>"##,
+                    c.x, c.y, style.ink
                 );
             }
             Shape::Arc {
@@ -109,7 +156,7 @@ pub fn to_svg(shapes: &[Shape], title: &str, style: &SvgStyle) -> String {
                 } else {
                     "IBM Plex Sans, system-ui, sans-serif"
                 };
-                let colour = if *ink == Ink::Dimension {
+                let colour = if matches!(ink, Ink::Dimension | Ink::Label) {
                     style.muted
                 } else {
                     style.ink

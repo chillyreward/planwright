@@ -11,10 +11,12 @@ mod files {
     use pw_ui::{Host, Opened};
 
     type Inbox = Rc<RefCell<Option<Result<Opened, String>>>>;
+    type ImageInbox = Rc<RefCell<Option<Result<(String, Vec<u8>), String>>>>;
 
     /// Opening uses the browser's file picker; saving and exporting download a file.
     pub struct WebFiles {
         inbox: Inbox,
+        images: ImageInbox,
         ctx: eframe::egui::Context,
     }
 
@@ -22,6 +24,7 @@ mod files {
         pub fn new(ctx: eframe::egui::Context) -> Self {
             Self {
                 inbox: Rc::new(RefCell::new(None)),
+                images: Rc::new(RefCell::new(None)),
                 ctx,
             }
         }
@@ -107,6 +110,46 @@ mod files {
 
         fn poll_opened(&mut self) -> Option<Result<Opened, String>> {
             self.inbox.borrow_mut().take()
+        }
+
+        fn choose_image(&mut self) {
+            let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                return;
+            };
+            let Some(input) = doc
+                .create_element("input")
+                .ok()
+                .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+            else {
+                return;
+            };
+            input.set_type("file");
+            input.set_accept("image/png,image/jpeg");
+            let picker = input.clone();
+            let inbox = self.images.clone();
+            let ctx = self.ctx.clone();
+            let on_change = Closure::once(move |_: web_sys::Event| {
+                let Some(file) = picker.files().and_then(|f| f.get(0)) else {
+                    return;
+                };
+                let name = file.name();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let read = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
+                    let result = match read {
+                        Ok(buf) => Ok((name.clone(), js_sys::Uint8Array::new(&buf).to_vec())),
+                        Err(e) => Err(format!("Could not read {name}: {}", js_err(e))),
+                    };
+                    *inbox.borrow_mut() = Some(result);
+                    ctx.request_repaint();
+                });
+            });
+            input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+            on_change.forget();
+            input.click();
+        }
+
+        fn poll_image(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+            self.images.borrow_mut().take()
         }
     }
 }

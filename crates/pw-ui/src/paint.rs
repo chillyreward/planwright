@@ -44,8 +44,10 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
     let s = view.scale();
     let px = |p: V2| view.to_screen(rect, p);
     let clip = rect.expand(40.0);
-    for shape in shapes {
+    let shapes = pw_drawings::explode(shapes);
+    for shape in shapes.iter() {
         match shape {
+            Shape::Dimension { .. } => {} // already exploded above
             Shape::Polygon { pts, ink } => {
                 let pts: Vec<Pos2> = pts.iter().map(|p| px(*p)).collect();
                 if !pts.iter().any(|p| clip.contains(*p)) && !poly_overlaps(&pts, clip) {
@@ -53,6 +55,7 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
                 }
                 let color = match ink {
                     Ink::Floor => TOKENS.floor,
+                    Ink::Fill => TOKENS.item_fill,
                     _ => style.wall,
                 };
                 fill_polygon(painter, &pts, color);
@@ -63,8 +66,37 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
                 }
             }
             Shape::Line { a, b, ink } => {
-                let w = if *ink == Ink::Window { 1.0 } else { 1.4 };
-                painter.line_segment([px(*a), px(*b)], Stroke::new(w, TOKENS.ink));
+                let (w, colour) = line_style(*ink);
+                painter.line_segment([px(*a), px(*b)], Stroke::new(w, colour));
+            }
+            Shape::Polyline {
+                pts,
+                closed,
+                dashed,
+                ink,
+            } => {
+                let mut pts: Vec<Pos2> = pts.iter().map(|p| px(*p)).collect();
+                if !poly_overlaps(&pts, clip) {
+                    continue;
+                }
+                let (w, colour) = line_style(*ink);
+                let stroke = Stroke::new(w, colour);
+                if *dashed {
+                    if *closed && let Some(first) = pts.first().copied() {
+                        pts.push(first);
+                    }
+                    painter.extend(ES::dashed_line(&pts, stroke, 5.0, 3.0));
+                } else if *closed {
+                    painter.add(ES::closed_line(pts, stroke));
+                } else {
+                    painter.add(ES::line(pts, stroke));
+                }
+            }
+            Shape::Arc { c, r, sweep, ink, .. }
+                if *ink == Ink::Electrical && sweep.abs() >= std::f64::consts::TAU - 1e-9 =>
+            {
+                let radius = (*r as f32 * s).max(3.0);
+                painter.circle(px(*c), radius, TOKENS.item_fill, Stroke::new(1.1, TOKENS.ink));
             }
             Shape::Arc {
                 c, r, start, sweep, ..
@@ -94,6 +126,9 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
                 let mut px_size = (*size as f32) * s;
                 match ink {
                     Ink::Caption => px_size = px_size.clamp(10.5, 20.0),
+                    // Cabinet widths and electrical codes only once there is room for them.
+                    Ink::Label | Ink::Electrical if s < 0.05 => continue,
+                    Ink::Label | Ink::Electrical => px_size = px_size.clamp(9.0, 12.0),
                     // Wall lengths stay readable until the plan is zoomed far out (below 1:125).
                     Ink::Dimension if s < 0.03 => continue,
                     _ => px_size = px_size.clamp(10.5, 13.0),
@@ -109,7 +144,7 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
                 } else {
                     egui::FontFamily::Proportional
                 };
-                let color = if *ink == Ink::Dimension {
+                let color = if matches!(ink, Ink::Dimension | Ink::Label) {
                     TOKENS.plan_muted
                 } else {
                     TOKENS.ink
@@ -124,6 +159,16 @@ pub fn paint_shapes(painter: &Painter, rect: Rect, view: &PlanView, shapes: &[Sh
                 );
             }
         }
+    }
+}
+
+/// Line width (px) and colour for each kind of stroke on the plan.
+fn line_style(ink: Ink) -> (f32, Color32) {
+    match ink {
+        Ink::Window | Ink::Front | Ink::Item | Ink::ItemAbove => (1.0, TOKENS.ink),
+        Ink::Electrical => (1.1, TOKENS.ink),
+        Ink::Dimension | Ink::Circuit | Ink::Swing | Ink::Beyond => (1.0, TOKENS.plan_muted),
+        _ => (1.4, TOKENS.ink),
     }
 }
 

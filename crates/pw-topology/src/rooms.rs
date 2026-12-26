@@ -155,7 +155,7 @@ fn build_room(doc: &DesignDocument, verts: &[&str], walls: &[&str]) -> Option<Ro
         outline,
         floor,
         area_mm2,
-        name: label.map(|l| l.name.clone()),
+        name: label.map(|l| l.name.clone()).filter(|n| !n.is_empty()),
         label_id: label.map(|l| l.id.clone()),
         label_at,
     })

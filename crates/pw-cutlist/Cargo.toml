@@ -1,0 +1,16 @@
+[package]
+name = "pw-cutlist"
+description = "L3: cut list, sheet nesting, bill of materials and quote, derived from the design"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pw-geom = { workspace = true }
+pw-doc = { workspace = true }
+pw-parametric = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

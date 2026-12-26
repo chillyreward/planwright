@@ -10,10 +10,13 @@ publish.workspace = true
 pw-geom = { workspace = true }
 pw-doc = { workspace = true }
 pw-topology = { workspace = true }
+pw-parametric = { workspace = true }
 glam = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+png = { workspace = true }
 
 [lints]
 workspace = true

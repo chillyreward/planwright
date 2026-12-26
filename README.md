@@ -49,4 +49,4 @@ Each push builds a Windows `planwright.exe` and the web version as downloadable 
 
 The earlier Next.js plan is kept in [`archive/nextjs/`](archive/nextjs/) for reference.
 
-Fonts: IBM Plex Sans and Mono, SIL Open Font License (`crates/pw-ui/assets/fonts/OFL-IBM-Plex.txt`).
+Fonts: IBM Plex Sans and Mono, SIL Open Font License (`crates/pw-drawings/assets/fonts/OFL-IBM-Plex.txt`).

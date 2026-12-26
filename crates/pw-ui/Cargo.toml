@@ -11,7 +11,9 @@ pw-geom = { workspace = true }
 pw-doc = { workspace = true }
 pw-engine = { workspace = true }
 pw-topology = { workspace = true }
+pw-parametric = { workspace = true }
 pw-drawings = { workspace = true }
+pw-cutlist = { workspace = true }
 pw-mesh = { workspace = true }
 bytemuck = { workspace = true }
 eframe = { workspace = true }
@@ -21,3 +23,8 @@ log = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Checks the 3D shader parses, validates and translates to WebGL2's GLSL ES (MIT/Apache-2.0;
+# already used by wgpu).
+naga = { version = "30", features = ["wgsl-in", "glsl-out"] }

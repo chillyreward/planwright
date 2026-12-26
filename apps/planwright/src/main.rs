@@ -7,6 +7,7 @@ use pw_ui::{Host, Opened};
 /// Real file dialogs and paths.
 struct DesktopFiles {
     opened: Option<Result<Opened, String>>,
+    image: Option<Result<(String, Vec<u8>), String>>,
 }
 
 impl Host for DesktopFiles {
@@ -63,10 +64,53 @@ impl Host for DesktopFiles {
     fn poll_opened(&mut self) -> Option<Result<Opened, String>> {
         self.opened.take()
     }
+
+    fn choose_image(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Picture", &["png", "jpg", "jpeg"])
+            .set_title("Choose a picture of the material")
+            .pick_file()
+        else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.image = Some(
+            std::fs::read(&path)
+                .map(|b| (name, b))
+                .map_err(|e| format!("Could not read {}: {e}", path.display())),
+        );
+    }
+
+    fn poll_image(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+        self.image.take()
+    }
+}
+
+/// A design named on the command line (`planwright kitchen.planwright`), as a file manager passes
+/// it when a design is double-clicked.
+fn opened_from_args() -> Option<Result<Opened, String>> {
+    let path = std::path::PathBuf::from(std::env::args_os().nth(1)?);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(
+        std::fs::read_to_string(&path)
+            .map(|text| Opened {
+                name,
+                path: Some(path.to_string_lossy().into_owned()),
+                text,
+            })
+            .map_err(|e| format!("Could not open {}: {e}", path.display())),
+    )
 }
 
 fn main() -> eframe::Result {
     env_logger::init();
+    let opened = opened_from_args();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(pw_ui::PRODUCT_NAME)
@@ -80,7 +124,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             Ok(Box::new(pw_ui::PlanwrightApp::new(
                 cc,
-                Box::new(DesktopFiles { opened: None }),
+                Box::new(DesktopFiles { opened, image: None }),
             )))
         }),
     )

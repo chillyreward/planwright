@@ -1,6 +1,6 @@
 [package]
 name = "pw-drawings"
-description = "L3: plan drawings as shapes, and SVG export"
+description = "L3: plans, elevations and electrical layouts as shapes; SVG, PDF and DXF export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,9 @@ publish.workspace = true
 pw-geom = { workspace = true }
 pw-doc = { workspace = true }
 pw-topology = { workspace = true }
+pw-parametric = { workspace = true }
+# Compresses the fonts embedded in PDFs (MIT/Zlib/Apache-2.0; already used by png).
+miniz_oxide = "0.8"
 
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ mod canvas;
 mod editor;
 mod host;
 mod paint;
+mod production;
 mod props;
 pub mod theme;
 mod view3d;

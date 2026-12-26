@@ -1,16 +1,27 @@
 //! Layer 3: drawings.
 //!
 //! [`plan`] turns the design into a list of simple shapes in millimetres: wall outlines with gaps
-//! for openings, door leaves and swings, window frames, room captions and wall lengths. The editor
-//! paints these same shapes on screen and [`svg::to_svg`] writes them to a file, so the exported
-//! plan always matches what the designer saw.
+//! for openings, door leaves and swings, window frames, cabinets and furniture, electrical points,
+//! room captions and wall lengths. [`elevation`] draws one wall face as seen from the room. The
+//! editor paints these same shapes on screen, and [`svg`], [`pdf`] and [`dxf`] write them to
+//! files, so every export matches what the designer saw.
 
-use pw_doc::{DesignDocument, End, OpeningKind, Side};
+use pw_doc::{CabinetKind, DesignDocument, ElectricalKind, End, ItemKind, OpeningKind, Side};
 use pw_geom::{Vec2, format_mm, round_mm};
 use pw_topology::Room;
 pub use pw_topology::outline::{WallFrame, WallOutline, wall_outlines};
+use pw_topology::placement::{electrical_position, item_frame};
 
+pub mod dxf;
+mod elevation;
+pub mod fonts;
+pub mod pdf;
+mod section;
+mod sheets;
 pub mod svg;
+pub use elevation::{Elevation, elevation, elevation_faces};
+pub use section::{Section, cabinet_sections, cut_at, sections_sheet};
+pub use sheets::{Column, Sheet, Table, TableRow, drawing_set};
 
 /// What a shape represents; each renderer picks the colour and line weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,8 +38,49 @@ pub enum Ink {
     Window,
     /// Room name and area.
     Caption,
-    /// Wall lengths.
+    /// Wall lengths and dimension lines.
     Dimension,
+    /// Outline of a floor-standing cabinet, worktop or piece of furniture.
+    Item,
+    /// Outline of something above the cut plane (wall units): dashed on plans.
+    ItemAbove,
+    /// Light fill under an item, so it reads over the floor.
+    Fill,
+    /// Fronts, doors and drawers seen in an elevation.
+    Front,
+    /// Electrical symbols.
+    Electrical,
+    /// A switch's link to the lights it turns on.
+    Circuit,
+    /// Small labels: cabinet widths, circuit names.
+    Label,
+    /// Sheet borders and title blocks.
+    Sheet,
+    /// Things seen beyond the drawn face (furniture in the room, cabinets on side walls).
+    Beyond,
+    /// Boards cut by a section plane: filled solid.
+    Cut,
+}
+
+impl Ink {
+    /// The DXF layer a shape of this kind goes on.
+    pub fn layer(self) -> &'static str {
+        match self {
+            Ink::Wall => "WALLS",
+            Ink::Floor => "FLOORS",
+            Ink::Door | Ink::Swing => "DOORS",
+            Ink::Window => "WINDOWS",
+            Ink::Caption => "ROOMS",
+            Ink::Dimension => "DIMENSIONS",
+            Ink::Item | Ink::Fill | Ink::Front => "CABINETS",
+            Ink::ItemAbove => "WALL-UNITS",
+            Ink::Electrical | Ink::Circuit => "ELECTRICAL",
+            Ink::Label => "LABELS",
+            Ink::Sheet => "SHEET",
+            Ink::Beyond => "BEYOND",
+            Ink::Cut => "SECTIONS",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +92,13 @@ pub enum Shape {
     Line {
         a: Vec2,
         b: Vec2,
+        ink: Ink,
+    },
+    /// An outline (closed) or a path (open), solid or dashed, never filled.
+    Polyline {
+        pts: Vec<Vec2>,
+        closed: bool,
+        dashed: bool,
         ink: Ink,
     },
     /// Angles in radians in plan space (+y down); `sweep` is signed.
@@ -59,6 +118,114 @@ pub enum Shape {
         ink: Ink,
         mono: bool,
     },
+    /// A linear dimension between `from` and `to`, measured horizontally (`vertical: false`) or
+    /// vertically, with its dimension line at `line` (a y for horizontal, an x for vertical).
+    /// Drawn as lines and text everywhere except DXF, which writes a real DIMENSION entity.
+    Dimension {
+        from: Vec2,
+        to: Vec2,
+        vertical: bool,
+        line: f64,
+    },
+}
+
+impl Shape {
+    /// The value a dimension shows, in whole millimetres.
+    pub fn dimension_value(from: Vec2, to: Vec2, vertical: bool) -> i64 {
+        round_mm(if vertical {
+            (to.y - from.y).abs()
+        } else {
+            (to.x - from.x).abs()
+        })
+    }
+
+    /// A dimension as plain lines and text: the dimension line, a tick and a short extension at
+    /// each end, the value centred above it (or to its left, turned, when vertical).
+    pub fn explode_dimension(from: Vec2, to: Vec2, vertical: bool, line: f64) -> Vec<Shape> {
+        let tick = 40.0;
+        let ink = Ink::Dimension;
+        let text = format_mm(Self::dimension_value(from, to, vertical));
+        let mut out = Vec::new();
+        if vertical {
+            let (y0, y1) = (from.y, to.y);
+            out.push(Shape::Line {
+                a: Vec2::new(line, y0),
+                b: Vec2::new(line, y1),
+                ink,
+            });
+            for y in [y0, y1] {
+                out.push(Shape::Line {
+                    a: Vec2::new(line - 60.0, y),
+                    b: Vec2::new(line + 60.0, y),
+                    ink,
+                });
+                out.push(Shape::Line {
+                    a: Vec2::new(line - tick, y + tick),
+                    b: Vec2::new(line + tick, y - tick),
+                    ink,
+                });
+            }
+            out.push(Shape::Text {
+                at: Vec2::new(line - 70.0, (y0 + y1) / 2.0),
+                text,
+                size: 75.0,
+                angle: -std::f64::consts::FRAC_PI_2,
+                ink,
+                mono: true,
+            });
+        } else {
+            let (x0, x1) = (from.x, to.x);
+            out.push(Shape::Line {
+                a: Vec2::new(x0, line),
+                b: Vec2::new(x1, line),
+                ink,
+            });
+            for x in [x0, x1] {
+                out.push(Shape::Line {
+                    a: Vec2::new(x, line - 60.0),
+                    b: Vec2::new(x, line + 60.0),
+                    ink,
+                });
+                out.push(Shape::Line {
+                    a: Vec2::new(x - tick, line + tick),
+                    b: Vec2::new(x + tick, line - tick),
+                    ink,
+                });
+            }
+            out.push(Shape::Text {
+                at: Vec2::new((x0 + x1) / 2.0, line - 70.0),
+                text,
+                size: 75.0,
+                angle: 0.0,
+                ink,
+                mono: true,
+            });
+        }
+        out
+    }
+}
+
+/// The shapes with every dimension turned into lines and text, for renderers that draw plain
+/// geometry (SVG, PDF, the editor).
+pub fn explode(shapes: &[Shape]) -> std::borrow::Cow<'_, [Shape]> {
+    if !shapes.iter().any(|s| matches!(s, Shape::Dimension { .. })) {
+        return std::borrow::Cow::Borrowed(shapes);
+    }
+    let mut out = Vec::with_capacity(shapes.len() + 16);
+    for s in shapes {
+        match s {
+            Shape::Dimension {
+                from,
+                to,
+                vertical,
+                line,
+            } => {
+                out.extend(Shape::explode_dimension(*from, *to, *vertical, *line));
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +233,10 @@ pub struct PlanOptions {
     pub floors: bool,
     pub captions: bool,
     pub dimensions: bool,
+    /// Cabinets, worktops and furniture.
+    pub items: bool,
+    /// Sockets, switches, lights and their links.
+    pub electrical: bool,
 }
 
 impl Default for PlanOptions {
@@ -74,6 +245,8 @@ impl Default for PlanOptions {
             floors: true,
             captions: true,
             dimensions: true,
+            items: true,
+            electrical: false,
         }
     }
 }
@@ -88,6 +261,10 @@ pub fn plan(doc: &DesignDocument, rooms: &[Room], opts: PlanOptions) -> Vec<Shap
                 ink: Ink::Floor,
             });
         }
+    }
+    let mut above = Vec::new();
+    if opts.items {
+        plan_items(doc, &mut shapes, &mut above);
     }
     let mut texts = Vec::new();
     for out in wall_outlines(doc) {
@@ -206,6 +383,10 @@ pub fn plan(doc: &DesignDocument, rooms: &[Room], opts: PlanOptions) -> Vec<Shap
             }
         }
     }
+    shapes.extend(above);
+    if opts.electrical {
+        plan_electrical(doc, &mut shapes);
+    }
     if opts.captions {
         for r in rooms {
             let name = r.name.clone().unwrap_or_else(|| "Room".into());
@@ -229,6 +410,233 @@ pub fn plan(doc: &DesignDocument, rooms: &[Room], opts: PlanOptions) -> Vec<Shap
     }
     shapes.extend(texts);
     shapes
+}
+
+/// Cabinets and furniture on the plan. Floor-standing things are filled and outlined, worktops
+/// over them; wall units are dashed (they are above the plan's cut) and returned in `above` to be
+/// drawn after the walls.
+fn plan_items(doc: &DesignDocument, shapes: &mut Vec<Shape>, above: &mut Vec<Shape>) {
+    let mut worktops = Vec::new();
+    for it in doc.items.values() {
+        let Some(f) = item_frame(doc, it) else { continue };
+        let fp = f.footprint().to_vec();
+        let angle = upright(f.ax.y.atan2(f.ax.x));
+        let centre = f.at(f.width / 2.0, f.depth / 2.0);
+        match &it.kind {
+            ItemKind::Cabinet(c) if c.kind == CabinetKind::Wall => {
+                above.push(Shape::Polyline {
+                    pts: fp,
+                    closed: true,
+                    dashed: true,
+                    ink: Ink::ItemAbove,
+                });
+            }
+            ItemKind::Worktop(_) => worktops.push(it),
+            ItemKind::Cabinet(c) => {
+                shapes.push(Shape::Polygon {
+                    pts: fp.clone(),
+                    ink: Ink::Fill,
+                });
+                shapes.push(Shape::Polyline {
+                    pts: fp,
+                    closed: true,
+                    dashed: false,
+                    ink: Ink::Item,
+                });
+                if c.kind != CabinetKind::Filler {
+                    // The door line: where the carcass ends and the fronts begin.
+                    let y = c.depth as f64;
+                    shapes.push(Shape::Line {
+                        a: f.at(0.0, y),
+                        b: f.at(f.width, y),
+                        ink: Ink::Item,
+                    });
+                }
+                shapes.push(Shape::Text {
+                    at: centre,
+                    text: format!("{}", c.width),
+                    size: 90.0,
+                    angle,
+                    ink: Ink::Label,
+                    mono: true,
+                });
+            }
+            ItemKind::Furniture(_) => {
+                shapes.push(Shape::Polygon {
+                    pts: fp.clone(),
+                    ink: Ink::Fill,
+                });
+                shapes.push(Shape::Polyline {
+                    pts: fp,
+                    closed: true,
+                    dashed: false,
+                    ink: Ink::Item,
+                });
+                for p in pw_parametric::parts(it)
+                    .iter()
+                    .filter(|p| p.max[2] - p.min[2] > 0)
+                {
+                    // Inner outlines (arms, back, headboard) so a sofa reads as a sofa.
+                    let r = f.rect(p.min[0] as f64, p.min[1] as f64, p.max[0] as f64, p.max[1] as f64);
+                    if p.min[0] > 0
+                        || p.min[1] > 0
+                        || (p.max[0] as f64) < f.width
+                        || (p.max[1] as f64) < f.depth
+                    {
+                        shapes.push(Shape::Polyline {
+                            pts: r.to_vec(),
+                            closed: true,
+                            dashed: false,
+                            ink: Ink::Item,
+                        });
+                    }
+                }
+                shapes.push(Shape::Text {
+                    at: centre,
+                    text: it.word(),
+                    size: 100.0,
+                    angle,
+                    ink: Ink::Label,
+                    mono: false,
+                });
+            }
+        }
+    }
+    for it in worktops {
+        let Some(f) = item_frame(doc, it) else { continue };
+        let fp = f.footprint().to_vec();
+        shapes.push(Shape::Polygon {
+            pts: fp.clone(),
+            ink: Ink::Fill,
+        });
+        shapes.push(Shape::Polyline {
+            pts: fp,
+            closed: true,
+            dashed: false,
+            ink: Ink::Item,
+        });
+    }
+}
+
+/// A short code for each electrical point, drawn inside its circle and explained in the legend.
+pub fn electrical_code(k: ElectricalKind) -> &'static str {
+    match k {
+        ElectricalKind::Socket => "S",
+        ElectricalKind::DoubleSocket => "SS",
+        ElectricalKind::Switch => "SW",
+        ElectricalKind::CookerUnit => "CU",
+        ElectricalKind::Light => "",
+        ElectricalKind::Spotlight => "",
+    }
+}
+
+/// Where a point's symbol is drawn: wall points just in front of their wall face.
+pub fn electrical_symbol_at(doc: &DesignDocument, e: &pw_doc::ElectricalPoint) -> Option<Vec2> {
+    let (p, _, facing) = electrical_position(doc, e)?;
+    Some(match facing {
+        Some(n) => p + n * 130.0,
+        None => p,
+    })
+}
+
+/// Electrical symbols: wall points as labelled circles joined to their wall, lights as crossed
+/// circles, and dashed links from each switch to its lights.
+fn plan_electrical(doc: &DesignDocument, shapes: &mut Vec<Shape>) {
+    for e in doc.electrical.values() {
+        let Some((p, _, facing)) = electrical_position(doc, e) else {
+            continue;
+        };
+        let Some(c) = electrical_symbol_at(doc, e) else {
+            continue;
+        };
+        if let Some(n) = facing {
+            let r = 90.0;
+            shapes.push(Shape::Line {
+                a: p,
+                b: c - n * r,
+                ink: Ink::Electrical,
+            });
+            shapes.push(Shape::Arc {
+                c,
+                r,
+                start: 0.0,
+                sweep: std::f64::consts::TAU,
+                ink: Ink::Electrical,
+            });
+            shapes.push(Shape::Text {
+                at: c,
+                text: electrical_code(e.kind).to_owned(),
+                size: 70.0,
+                angle: 0.0,
+                ink: Ink::Electrical,
+                mono: false,
+            });
+        } else {
+            let r = if e.kind == ElectricalKind::Spotlight {
+                70.0
+            } else {
+                140.0
+            };
+            shapes.push(Shape::Arc {
+                c,
+                r,
+                start: 0.0,
+                sweep: std::f64::consts::TAU,
+                ink: Ink::Electrical,
+            });
+            let k = r * std::f64::consts::FRAC_1_SQRT_2;
+            for (a, b) in [
+                (Vec2::new(-k, -k), Vec2::new(k, k)),
+                (Vec2::new(-k, k), Vec2::new(k, -k)),
+            ] {
+                shapes.push(Shape::Line {
+                    a: c + a,
+                    b: c + b,
+                    ink: Ink::Electrical,
+                });
+            }
+        }
+        if !e.circuit.is_empty() {
+            shapes.push(Shape::Text {
+                at: c + Vec2::new(0.0, 190.0),
+                text: e.circuit.clone(),
+                size: 70.0,
+                angle: 0.0,
+                ink: Ink::Label,
+                mono: true,
+            });
+        }
+    }
+    for sw in doc
+        .electrical
+        .values()
+        .filter(|e| e.kind == ElectricalKind::Switch)
+    {
+        let Some(a) = electrical_symbol_at(doc, sw) else {
+            continue;
+        };
+        for l in sw.controls.iter().filter_map(|id| doc.electrical.get(id)) {
+            let Some(b) = electrical_symbol_at(doc, l) else {
+                continue;
+            };
+            // A gentle bow, the way switch wiring is usually sketched on a layout.
+            let d = b - a;
+            let bow = Vec2::new(-d.y, d.x) * 0.12;
+            let pts: Vec<Vec2> = (0..=16)
+                .map(|i| {
+                    let t = i as f64 / 16.0;
+                    let q = a + d * t;
+                    q + bow * (4.0 * t * (1.0 - t))
+                })
+                .collect();
+            shapes.push(Shape::Polyline {
+                pts,
+                closed: false,
+                dashed: true,
+                ink: Ink::Circuit,
+            });
+        }
+    }
 }
 
 /// Turns a text angle so the text never reads upside down.
@@ -258,11 +666,25 @@ pub fn bounds(shapes: &[Shape]) -> Option<(Vec2, Vec2)> {
                 add(*a);
                 add(*b);
             }
+            Shape::Polyline { pts, .. } => pts.iter().for_each(|p| add(*p)),
             Shape::Arc { c, r, .. } => {
                 add(*c + Vec2::new(-r, -r));
                 add(*c + Vec2::new(*r, *r));
             }
             Shape::Text { at, .. } => add(*at),
+            Shape::Dimension {
+                from,
+                to,
+                vertical,
+                line,
+            } => {
+                for e in Shape::explode_dimension(*from, *to, *vertical, *line) {
+                    if let Some((a, b)) = bounds(std::slice::from_ref(&e)) {
+                        add(a);
+                        add(b);
+                    }
+                }
+            }
         }
     }
     lo.x.is_finite().then_some((lo, hi))

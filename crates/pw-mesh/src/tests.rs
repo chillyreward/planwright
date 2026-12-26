@@ -272,3 +272,186 @@ fn time_building_a_large_plan() {
         obs.len()
     );
 }
+
+#[test]
+fn a_cabinet_stands_on_the_floor_against_its_wall() {
+    use pw_doc::{Cabinet, CabinetKind, Item, ItemKind, Mount, Side};
+    let mut d = DesignDocument::new();
+    for (id, x, y) in [("v1", 0, 0), ("v2", 3000, 0)] {
+        d.vertices
+            .insert(id.into(), pw_doc::Vertex { id: id.into(), x, y });
+    }
+    d.walls.insert(
+        "w1".into(),
+        pw_doc::Wall {
+            id: "w1".into(),
+            a: "v1".into(),
+            b: "v2".into(),
+            thickness: 200,
+            height: 2700,
+        },
+    );
+    d.items.insert(
+        "i1".into(),
+        Item {
+            id: "i1".into(),
+            kind: ItemKind::Cabinet(Cabinet::standard(CabinetKind::Base, 600)),
+            mount: Mount::Wall {
+                wall_id: "w1".into(),
+                side: Side::Positive,
+                offset: 1000,
+                elevation: 0,
+            },
+        },
+    );
+    let scene = build_scene(&d, &[], SceneOptions::default());
+    let paint: Vec<glam::Vec3> = scene
+        .parts
+        .iter()
+        .filter(|(m, _)| matches!(m, Material::Paint(_)))
+        .flat_map(|(_, mesh)| mesh.positions.iter().copied())
+        .collect();
+    let lo = paint.iter().fold(glam::Vec3::splat(f32::MAX), |a, p| a.min(*p));
+    let hi = paint.iter().fold(glam::Vec3::splat(f32::MIN), |a, p| a.max(*p));
+    // 600 wide from x = 1.0 m, back on the face at y = 0.1 m, 580 mm deep with its doors, 870 mm tall.
+    for (got, want) in [
+        (lo.x, 1.0),
+        (hi.x, 1.6),
+        (lo.z, 0.1),
+        (hi.z, 0.68),
+        (lo.y, 0.0),
+        (hi.y, 0.87),
+    ] {
+        assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+    }
+    // Two doors, two handles.
+    assert!(
+        scene
+            .mesh(Material::Fitting)
+            .is_some_and(|m| m.triangle_count() == 24)
+    );
+}
+
+/// A 2 × 1 PNG: red on the left, blue on the right.
+fn red_blue_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, 2, 1);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
+    }
+    out
+}
+
+#[test]
+fn a_picture_on_a_door_runs_with_its_grain() {
+    use pw_doc::{Cabinet, CabinetKind, Item, ItemKind, MaterialDef, MaterialUse, Mount, Side};
+    let mut d = DesignDocument::new();
+    wall(&mut d, (0, 0), (3000, 0), 200);
+    let wid = d.walls.keys().next().unwrap().clone();
+    d.materials.insert(
+        "m1".into(),
+        MaterialDef {
+            id: "m1".into(),
+            name: "Walnut".into(),
+            used_for: MaterialUse::Board,
+            color: "#5A3A22".into(),
+            texture: Some(pw_doc::texture::TextureDef {
+                image: pw_doc::texture::data_url(&red_blue_png()).unwrap(),
+                size: [1000, 1000],
+            }),
+            grain: None,
+        },
+    );
+    let mut cab = Cabinet::standard(CabinetKind::Base, 600);
+    (cab.doors, cab.front_material) = (1, "m1".into());
+    d.items.insert(
+        "i1".into(),
+        Item {
+            id: "i1".into(),
+            kind: ItemKind::Cabinet(cab),
+            mount: Mount::Wall {
+                wall_id: wid,
+                side: Side::Positive,
+                offset: 1000,
+                elevation: 0,
+            },
+        },
+    );
+    let scene = build_scene(&d, &[], SceneOptions::default());
+    assert_eq!(scene.textures.len(), 1);
+    let mesh = scene.mesh(Material::Texture(0)).unwrap();
+    assert_eq!(mesh.uvs.len(), mesh.positions.len());
+    // The door's face (facing the room, above the plinth): its 716 mm height runs along u (the
+    // picture's width) and its 596 mm width along v, in 1 m tiles.
+    let door: Vec<glam::Vec2> = mesh
+        .positions
+        .iter()
+        .zip(&mesh.normals)
+        .zip(&mesh.uvs)
+        .filter(|((p, n), _)| n.z.abs() > 0.9 && p.y > 0.151 && p.z > 0.65)
+        .map(|(_, uv)| *uv)
+        .collect();
+    let span = |f: &dyn Fn(&glam::Vec2) -> f32| {
+        door.iter().map(f).fold(f32::NEG_INFINITY, f32::max)
+            - door.iter().map(f).fold(f32::INFINITY, f32::min)
+    };
+    assert!((span(&|u| u.x) - 0.716).abs() < 1e-3, "{}", span(&|u| u.x));
+    assert!((span(&|u| u.y) - 0.596).abs() < 1e-3, "{}", span(&|u| u.y));
+    // Sampling: the middle of the left texel is red, of the right one blue, and it repeats.
+    let lut: Vec<f32> = (0..=255u8).map(crate::shade::srgb_to_linear).collect();
+    let t = &scene.textures[0];
+    let red = crate::raster::sample(t, glam::Vec2::new(0.25, 0.5), &lut);
+    let blue = crate::raster::sample(t, glam::Vec2::new(1.75, -0.5), &lut);
+    assert!(red[0] > 0.99 && red[2] < 0.01, "{red:?}");
+    assert!(blue[2] > 0.99 && blue[0] < 0.01, "{blue:?}");
+}
+
+#[test]
+fn a_wall_shades_the_floor_on_its_far_side_from_the_sun() {
+    let mut d = DesignDocument::new();
+    wall(&mut d, (0, 0), (4000, 0), 200);
+    wall(&mut d, (4000, 0), (4000, 4000), 200);
+    wall(&mut d, (4000, 4000), (0, 4000), 200);
+    wall(&mut d, (0, 4000), (0, 0), 200);
+    let rooms = pw_topology::detect_rooms(&d);
+    let scene = build_scene(&d, &rooms, SceneOptions::default());
+    let map = crate::ShadowMap::build(&scene, crate::shade::SHADOW_MAP);
+    // The sun stands over plan −x / −y at about 58°: the 2.7 m wall along y = 0 throws about 1.4 m
+    // of shadow into the room; the far corner is in sun.
+    let shaded = map.visibility(Vec3::new(2.0, 0.0, 0.5), Vec3::Y);
+    let sunny = map.visibility(Vec3::new(3.0, 0.0, 3.0), Vec3::Y);
+    assert!(shaded < 0.05, "{shaded}");
+    assert!(sunny > 0.95, "{sunny}");
+    // With ceilings the whole floor is out of the sun.
+    let closed = build_scene(
+        &d,
+        &rooms,
+        SceneOptions {
+            ceilings: true,
+            ..Default::default()
+        },
+    );
+    let map = crate::ShadowMap::build(&closed, crate::shade::SHADOW_MAP);
+    assert!(map.visibility(Vec3::new(3.0, 0.0, 3.0), Vec3::Y) < 0.05);
+}
+
+/// Timing for the shadow map: `cargo test -p pw-mesh --release -- --ignored --nocapture shadow_map_time`.
+#[test]
+#[ignore]
+fn shadow_map_time() {
+    let d = example_flat();
+    let rooms = pw_topology::detect_rooms(&d);
+    let scene = build_scene(&d, &rooms, SceneOptions::default());
+    let t = std::time::Instant::now();
+    for _ in 0..5 {
+        let _ = crate::ShadowMap::build(&scene, crate::shade::SHADOW_MAP);
+    }
+    println!(
+        "shadow map {} px: {:.1} ms each",
+        crate::shade::SHADOW_MAP,
+        t.elapsed().as_secs_f64() * 200.0
+    );
+}

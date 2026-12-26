@@ -52,6 +52,8 @@ pub fn doc_info(s: &mut Session, _: &Value) -> R {
         "vertices": d.vertices.len(),
         "walls": d.walls.len(),
         "openings": d.openings.len(),
+        "items": d.items.len(),
+        "electrical": d.electrical.len(),
         "rooms": topo::detect_rooms(d).len(),
         "gridSize": d.meta.grid_size,
         "defaultWallThickness": d.meta.default_wall_thickness,
@@ -219,8 +221,23 @@ pub fn wall_set_length(s: &mut Session, p: &Value) -> R {
     // Openings are measured from `a`; when `a` moves they keep their place from `b`.
     if keep_b {
         let delta = len - round_mm(f.len);
-        for o in s.doc_mut().openings.values_mut().filter(|o| o.wall_id == id) {
+        let d = s.doc_mut();
+        for o in d.openings.values_mut().filter(|o| o.wall_id == id) {
             o.offset += delta;
+        }
+        for i in d.items.values_mut() {
+            if let pw_doc::Mount::Wall { wall_id, offset, .. } = &mut i.mount
+                && wall_id == id
+            {
+                *offset += delta;
+            }
+        }
+        for e in d.electrical.values_mut() {
+            if let pw_doc::ElectricalMount::Wall { wall_id, offset, .. } = &mut e.mount
+                && wall_id == id
+            {
+                *offset += delta;
+            }
         }
     }
     let v = topo::move_vertex(s.doc_mut(), &moving, target)?;
@@ -427,10 +444,13 @@ pub fn room_name(s: &mut Session, p: &Value) -> R {
         .first()
         .and_then(|id| s.document().room_labels.get(id))
         .map(|l| PointMm::new(l.x, l.y));
+    let floor = existing
+        .iter()
+        .find_map(|id| s.document().room_labels.get(id).and_then(|l| l.floor.clone()));
     for id in &existing {
         s.doc_mut().room_labels.remove(id);
     }
-    if name.is_empty() {
+    if name.is_empty() && floor.is_none() {
         return Ok(json!({ "room": room.key, "name": null }));
     }
     let id = next_id(s.document(), "r");
@@ -442,9 +462,10 @@ pub fn room_name(s: &mut Session, p: &Value) -> R {
             x: pos.x,
             y: pos.y,
             name: name.clone(),
+            floor,
         },
     );
-    Ok(json!({ "room": room.key, "label": id, "name": name }))
+    Ok(json!({ "room": room.key, "label": id, "name": if name.is_empty() { None } else { Some(name) } }))
 }
 
 pub fn export_json(s: &mut Session, _: &Value) -> R {
@@ -455,20 +476,106 @@ pub fn export_json(s: &mut Session, _: &Value) -> R {
     Ok(json!({ "text": text }))
 }
 
+pub(crate) fn write_or_return(path: Option<&str>, key: &str, text: String) -> R {
+    if let Some(path) = path {
+        std::fs::write(path, &text).map_err(|e| CmdError::Refused(format!("could not write {path}: {e}")))?;
+        return Ok(json!({ "path": path, "bytes": text.len() }));
+    }
+    Ok(json!({ key: text }))
+}
+
 pub fn export_svg(s: &mut Session, p: &Value) -> R {
     let rooms = topo::detect_rooms(s.document());
     let opts = pw_drawings::PlanOptions {
         dimensions: p.get("dimensions").and_then(Value::as_bool).unwrap_or(true),
+        electrical: p.get("electrical").and_then(Value::as_bool).unwrap_or(false),
         ..Default::default()
     };
     let shapes = pw_drawings::plan(s.document(), &rooms, opts);
     let title = params::opt_str(p, "title").unwrap_or("Floor plan");
     let svg = pw_drawings::svg::to_svg(&shapes, title, &pw_drawings::svg::SvgStyle::default());
-    if let Some(path) = params::opt_str(p, "path") {
-        std::fs::write(path, &svg).map_err(|e| CmdError::Refused(format!("could not write {path}: {e}")))?;
-        return Ok(json!({ "path": path, "bytes": svg.len() }));
+    write_or_return(params::opt_str(p, "path"), "svg", svg)
+}
+
+pub fn export_elevation(s: &mut Session, p: &Value) -> R {
+    let wall = params::str(p, "wall")?;
+    let side = parse_side(params::opt_str(p, "side"))?.unwrap_or(Side::Positive);
+    let rooms = topo::detect_rooms(s.document());
+    let e = pw_drawings::elevation(s.document(), &rooms, wall, side)
+        .ok_or_else(|| CmdError::Refused(format!("there is no wall {wall}")))?;
+    let svg = pw_drawings::svg::to_svg(&e.shapes, &e.name, &pw_drawings::svg::SvgStyle::default());
+    write_or_return(params::opt_str(p, "path"), "svg", svg)
+}
+
+/// Today's date (UTC) as YYYY-MM-DD, for title blocks. Falls back to an empty string where the
+/// platform has no clock.
+pub(crate) fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    if secs == 0 {
+        return String::new();
     }
-    Ok(json!({ "svg": svg }))
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = secs / 86_400 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub fn export_pdf(s: &mut Session, p: &Value) -> R {
+    let rooms = topo::detect_rooms(s.document());
+    let sheets = pw_drawings::drawing_set(s.document(), &rooms);
+    let project = params::opt_str(p, "title").unwrap_or("Untitled design");
+    let date = params::opt_str(p, "date").map_or_else(today, str::to_owned);
+    let pdf = pw_drawings::pdf::to_pdf(&sheets, project, &date);
+    let pages = sheets.len();
+    let mut out = write_or_return(params::opt_str(p, "path"), "pdf", pdf)?;
+    out["sheets"] = json!(
+        sheets
+            .iter()
+            .map(|x| format!("{}: {}", x.title, x.subtitle))
+            .collect::<Vec<_>>()
+    );
+    out["pages"] = json!(pages);
+    Ok(out)
+}
+
+pub fn export_dxf(s: &mut Session, p: &Value) -> R {
+    let rooms = topo::detect_rooms(s.document());
+    let drawings: Vec<(String, Vec<pw_drawings::Shape>)> = pw_drawings::drawing_set(s.document(), &rooms)
+        .into_iter()
+        .map(|sh| (format!("{}: {}", sh.title, sh.subtitle), sh.shapes))
+        .collect();
+    write_or_return(
+        params::opt_str(p, "path"),
+        "dxf",
+        pw_drawings::dxf::to_dxf(&drawings),
+    )
+}
+
+pub fn export_gltf(s: &mut Session, p: &Value) -> R {
+    let rooms = topo::detect_rooms(s.document());
+    let scene = pw_mesh::build_scene(
+        s.document(),
+        &rooms,
+        pw_mesh::SceneOptions {
+            ceilings: p.get("ceilings").and_then(Value::as_bool).unwrap_or(false),
+            ..Default::default()
+        },
+    );
+    let name = params::opt_str(p, "title").unwrap_or("Planwright design");
+    write_or_return(
+        params::opt_str(p, "path"),
+        "gltf",
+        pw_mesh::gltf::to_gltf(&scene, name),
+    )
 }
 
 pub fn file_save(s: &mut Session, p: &Value) -> R {

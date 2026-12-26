@@ -1,7 +1,7 @@
 # Planwright: the Rust build plan
 
 Replaces the Next.js plan (`prompts/01A`, `01B`), which is kept under `archive/nextjs/` for reference.
-Status: **approved; stages 0–3 built** (reports in `docs/stage-N-report.md`). Each stage ends with a checkpoint that must pass before the next starts.
+Status: **approved; stages 0–6 built** (stages 4–6 still need the hands-on checks listed in their reports) (reports in `docs/stage-N-report.md`). Each stage ends with a checkpoint that must pass before the next starts.
 
 ## 1. What we are building
 

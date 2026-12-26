@@ -36,6 +36,32 @@ pub fn mm_field(
     result
 }
 
+/// A money (or percentage) field in whole units: empty means "no price". Returns the new value,
+/// `Some(None)` when cleared, once the person commits a change.
+pub fn money_field(ui: &mut Ui, id: Id, value: Option<i64>) -> Option<Option<i64>> {
+    let shown = value.map(|v| v.to_string()).unwrap_or_default();
+    let mut buf: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| shown.clone());
+    let resp = ui.add(
+        TextEdit::singleline(&mut buf)
+            .id(id)
+            .desired_width(96.0)
+            .hint_text("—")
+            .font(egui::FontId::new(14.0, theme::numbers()))
+            .align(egui::Align2::RIGHT_CENTER),
+    );
+    commit(ui, &resp, id, &buf, shown, |t| {
+        let t: String = t
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != ',' && *c != '\u{2009}')
+            .collect();
+        if t.is_empty() {
+            return Some(String::new());
+        }
+        t.parse::<i64>().ok().filter(|v| *v >= 0).map(|v| v.to_string())
+    })
+    .map(|t| t.parse::<i64>().ok())
+}
+
 /// A text field that commits on Enter or when focus leaves.
 pub fn text_field(ui: &mut Ui, id: Id, value: &str, width: f32, hint: &str) -> Option<String> {
     let mut buf: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| value.to_owned());

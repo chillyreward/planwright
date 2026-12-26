@@ -43,7 +43,8 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 - **All stored lengths are integer millimetres** (`pw_geom::Mm = i64`). Maths runs in `f64`; round to whole millimetres only when a change is committed, not during a live drag.
 - **Plan space:** origin (0, 0), **+x right, +y down** (like SVG). Never flip y in stored data.
 - **3D mapping:** world X = x / 1000, world Z = y / 1000, world Y (up) = height / 1000. 1 unit = 1 metre. Camera yaw uses the plan's angles: 0 looks along plan +x, 90° along plan +y.
-- **3D lighting** lives in `pw_mesh::shade` and is copied exactly into `crates/pw-ui/src/view3d.wgsl`; change both together so CLI pictures and tests keep matching the app.
+- **3D lighting** lives in `pw_mesh::shade` and is copied exactly into `crates/pw-ui/src/view3d.wgsl`; change both together so CLI pictures and tests keep matching the app. The sun's shadow map is built once per model change on the CPU (`pw_mesh::ShadowMap`) and handed to the GPU as a packed RGBA8 image, so both renderers shade from the same map on every backend.
+- **Textures:** a material may carry a picture (`texture: { image: data URL, size: [w, h] mm per tile }`); boards map it in the item's frame with the picture's width along the grain, floors in plan millimetres.
 - Areas display in m² to 2 decimals; lengths in mm by default, with thin-space thousands (`12 450 mm`).
 - Wall sides: for wall `a → b` with direction `d`, the normal is `n = (−d.y, d.x)`; sides are `positive` (+n) and `negative`. Never "left/right".
 
@@ -52,14 +53,26 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 One design is one JSON document (`.planwright` file, `pw_doc::DesignDocument`). Plan, 3D, drawings, cut lists and quotes are all **derived**; never store derived data (wall polygons, room polygons, areas).
 
 ```text
-DesignDocument { schemaVersion: 2, units: "mm",
+DesignDocument { schemaVersion: 4, units: "mm",
   meta { gridSize 100, defaultWallThickness 200, defaultWallHeight 2700 },
   vertices: { id → Vertex { id, x, y } },
   walls:    { id → Wall { id, a, b, thickness 50..600, height 1000..6000 } },
   openings: { id → Opening { id, wallId, kind door|window, offset (a → centre), width, height,
                              sillHeight, hinge a|b, swing positive|negative } },
-  roomLabels: { id → RoomLabel { id, x, y, name } }   (schema 2: names only; outlines and areas are derived)
-  items: [] (stage 4), electrical: [] (stage 5) }
+  roomLabels: { id → RoomLabel { id, x, y, name, floor? } }   (outlines and areas are derived)
+  items: { id → Item { id, type cabinet|worktop|furniture (+ its sizes and materials),
+                      mount: { on: "wall", wallId, side, offset (a → item start), elevation }
+                           | { on: "floor", x, y, rotation } } },
+  electrical: { id → ElectricalPoint { id, kind socket|doubleSocket|switch|cookerUnit|light|spotlight,
+                      mount: wall { wallId, side, offset (centre), height } | ceiling { x, y },
+                      circuit, controls: [light ids] (switches only) } },
+  materials: { id → MaterialDef { id, name, usedFor board|worktop|floor|furniture, color "#RRGGBB",
+                      texture?: { image: data URL, size: [w, h] mm per tile }, grain? } },
+  production: { sheet [2440, 1220], kerf 4, trim 10, bandingAllowance 30,
+                prices { currency "KES", boards [{ material, thickness, perSheet }], banding / worktops
+                         [{ material, perMetre }], hardware { hinge, runnerPair, handle, shelfPin },
+                         labour { perCabinet, perSheet }, markupPercent, vatPercent } }   (schema 4)
+}   (built-in materials live in code; the document only stores the user's own)
 ```
 
 IDs: a prefix and a number (`v12`, `w7`, `o3`, `r2`), from `pw_doc::next_id`, readable in scripts and agent output. Maps are ordered (`BTreeMap`) so files diff cleanly. Any schema change bumps `SCHEMA_VERSION` and adds a migration; a document from a newer build is refused, never half-read.
@@ -75,6 +88,15 @@ IDs: a prefix and a number (`v12`, `w7`, `o3`, `r2`), from `pw_doc::next_id`, re
 7. `sillHeight + height ≤ wall.height`; doors have `sillHeight = 0`.
 8. Walls never cross mid-span: a crossing becomes a shared vertex.
 9. All coordinates and lengths are integers.
+10. Items: sizes in range, materials exist, wall items fit on the wall `[0, length]`, stay below its height and never cover an opening.
+11. Electrical points: the wall exists and the point fits on it; ceiling points are not checked against rooms.
+12. Material ids are unique and colours parse.
+13. A switch only controls lights that exist.
+14. Production settings in range: sheet 300–6000 mm, kerf 0–10, trim 0–50, banding allowance 0–200; prices ≥ 0 and whole currency units; markup and VAT 0–100 %; a three-letter currency; one price per board and thickness.
+
+After the invariants, `Session::execute` also refuses **clashes**: an item overlapping a wall or another item at the same height (`pw_topology::placement::clashes`). Two pieces of loose furniture may overlap.
+
+Cabinet item frame: x along the width from its start, y from the back (wall) to the front, z up. Panels come from `pw_parametric::parts`: 18 mm boards, 6 mm back, 2 mm front gaps, 3 mm joints between fronts, drawer boxes for side-mount runners, and holes on the 32 mm system (shelf pins, hinge cups and plates). The cut list, nesting, bill of materials and quote (`pw-cutlist`) are derived from those parts, never stored; money is whole currency units, rounded half up per line.
 
 ## 7. Visual identity
 
@@ -83,7 +105,7 @@ For professional designers: the precision of Linear and the calm of a drafting t
 - Paper `#F7F5F0`; grid minor `#E4E0D6`, major `#D3CEC1` (every metre, coarser when zoomed out).
 - Walls and ink: graphite `#2B2F33`. Selection and the single accent: signal orange (`#C44608` for text and strokes that need 4.5:1; never as a large fill).
 - Chrome: quiet warm greys, 1 px borders, 4 px radius, compact density.
-- Type: **IBM Plex Sans** for UI, **IBM Plex Mono** for every number and dimension (OFL, bundled in `crates/pw-ui/assets/fonts`).
+- Type: **IBM Plex Sans** for UI, **IBM Plex Mono** for every number and dimension (OFL, bundled in `crates/pw-drawings/assets/fonts`, used by the app and embedded in PDFs).
 
 ## 8. Definition of done (every change)
 
@@ -94,4 +116,4 @@ For professional designers: the precision of Linear and the calm of a drafting t
 
 ## 9. Commands to know
 
-`cargo run -p planwright` (desktop) · `cargo run -p planwright-cli -- run --script examples/two-bedroom-flat.json --export plan.svg` (headless) · `cargo run -p planwright-cli -- commands` (every command and its parameters) · `cd apps/planwright-web && trunk serve` (web, http://127.0.0.1:8080) · `cargo xtask ci` · `cargo xtask layers` · `cargo xtask wasm`
+`cargo run -p planwright` (desktop) · `cargo run -p planwright-cli -- run --script examples/two-bedroom-flat.json --export plan.svg` (headless) · `cargo run -p planwright-cli -- run --script examples/kitchen-flat.json --pdf set.pdf --dxf plan.dxf --gltf model.gltf` (drawing set and exports) · `cargo run -p planwright-cli -- commands` (every command and its parameters; stage 4–5 added `item.*`, `run.fill`, `worktop.fit`, `material.*`, `electrical.*`, `room.setFloor`, `export.elevation|pdf|dxf|gltf`; stage 6 added `production.set`, `price.*`, `cutlist.get`, `quote.get`, `export.cutlist|bom|quote|production`) · `cargo run -p planwright-cli -- export design.planwright --production pack.pdf --cutlist parts.csv --quote quote.csv` · `cd apps/planwright-web && trunk serve` (web, http://127.0.0.1:8080) · `cargo xtask ci` · `cargo xtask layers` · `cargo xtask wasm`

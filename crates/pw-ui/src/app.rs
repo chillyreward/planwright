@@ -32,6 +32,8 @@ enum Layout {
     Plan,
     Split,
     Model,
+    /// Cut list, sheet layouts and the quote.
+    Production,
 }
 
 pub struct PlanwrightApp {
@@ -48,6 +50,11 @@ pub struct PlanwrightApp {
     confirm_discard: Option<Pending>,
     /// The design revision the notice belongs to; any later change hides it.
     notice_revision: u64,
+    /// The material waiting for the picture being chosen.
+    texture_for: Option<String>,
+    production: crate::production::ProductionView,
+    /// The next file opened is a price list, not a design.
+    importing_prices: bool,
 }
 
 enum Pending {
@@ -72,6 +79,7 @@ impl PlanwrightApp {
         let layout = match cc.storage.and_then(|s| s.get_string(LAYOUT)).as_deref() {
             Some("split") => Layout::Split,
             Some("3d") => Layout::Model,
+            Some("production") => Layout::Production,
             _ => Layout::Plan,
         };
         let session_rev = session.revision();
@@ -86,6 +94,9 @@ impl PlanwrightApp {
             notice,
             confirm_discard: None,
             notice_revision: session_rev,
+            texture_for: None,
+            production: Default::default(),
+            importing_prices: false,
         }
     }
 
@@ -132,11 +143,27 @@ impl PlanwrightApp {
     }
 
     fn export_svg(&mut self) {
+        self.export("export.svg", "svg", "svg", "image/svg+xml", "");
+    }
+
+    /// Runs an export command and hands the file to the platform (a save dialog or a download).
+    /// Every export is text: SVG, an ASCII PDF, DXF and glTF with its data embedded.
+    fn export(&mut self, cmd: &str, key: &str, ext: &str, mime: &str, suffix: &str) {
         let title = self.file_name().trim_end_matches(".planwright").to_owned();
-        if let Some(r) = self.run("export.svg", json!({ "title": title })) {
-            let svg = r["svg"].as_str().unwrap_or_default().to_owned();
-            let name = format!("{title}.svg");
-            match self.host.deliver(&name, "image/svg+xml", &svg) {
+        self.export_with(
+            cmd,
+            json!({ "title": title }),
+            key,
+            &format!("{title}{suffix}.{ext}"),
+            mime,
+        );
+    }
+
+    fn export_with(&mut self, cmd: &str, params: serde_json::Value, key: &str, name: &str, mime: &str) {
+        if let Some(r) = self.run(cmd, params) {
+            let text = r[key].as_str().unwrap_or_default().to_owned();
+            let name = name.to_owned();
+            match self.host.deliver(&name, mime, &text) {
                 Ok(()) => self.notify(format!("Exported {name}")),
                 Err(e) => self.editor.message = Some((false, e)),
             }
@@ -164,6 +191,20 @@ impl PlanwrightApp {
 
     fn poll_files(&mut self) {
         if let Some(result) = self.host.poll_opened() {
+            if std::mem::take(&mut self.importing_prices) {
+                match result.and_then(|o| {
+                    serde_json::from_str::<serde_json::Value>(&o.text)
+                        .map_err(|e| format!("{} is not a price list: {e}", o.name))
+                }) {
+                    Ok(list) => {
+                        if self.run("price.import", json!({ "list": list })).is_some() {
+                            self.notify("Price list replaced".to_owned());
+                        }
+                    }
+                    Err(e) => self.editor.message = Some((false, e)),
+                }
+                return;
+            }
             match result {
                 Ok(opened) => {
                     let name = opened.path.clone().unwrap_or(opened.name.clone());
@@ -286,6 +327,27 @@ impl PlanwrightApp {
                 if ui.button("Export plan as SVG").clicked() {
                     self.export_svg();
                 }
+                if ui
+                    .button("Export drawing set (PDF)")
+                    .on_hover_text("A3 sheets: plan, electrical layout and an elevation of every wall with cabinets or electrical points")
+                    .clicked()
+                {
+                    self.export("export.pdf", "pdf", "pdf", "application/pdf", " drawings");
+                }
+                if ui
+                    .button("Export drawings for CAD (DXF)")
+                    .on_hover_text("The same drawings at 1:1 in millimetres, on named layers")
+                    .clicked()
+                {
+                    self.export("export.dxf", "dxf", "dxf", "application/dxf", " drawings");
+                }
+                if ui
+                    .button("Export 3D model (glTF)")
+                    .on_hover_text("Opens in Blender, SketchUp importers and most 3D viewers")
+                    .clicked()
+                {
+                    self.export("export.gltf", "gltf", "gltf", "model/gltf+json", "");
+                }
             });
             ui.menu_button("Edit", |ui| {
                 let shortcut = ui.ctx().format_shortcut(&UNDO);
@@ -303,7 +365,7 @@ impl PlanwrightApp {
                 }
             });
             ui.menu_button("View", |ui| {
-                for (l, label) in [(Layout::Plan, "Plan"), (Layout::Split, "Plan and 3D"), (Layout::Model, "3D")] {
+                for (l, label) in [(Layout::Plan, "Plan"), (Layout::Split, "Plan and 3D"), (Layout::Model, "3D"), (Layout::Production, "Cut list and quote")] {
                     if ui.radio(self.layout == l, label).clicked() {
                         self.layout = l;
                     }
@@ -316,6 +378,9 @@ impl PlanwrightApp {
                 if ui.add(Button::new(label).shortcut_text("S")).clicked() {
                     self.editor.snap_on = !self.editor.snap_on;
                 }
+                if ui.checkbox(&mut self.editor.show_electrical, "Electrical points on the plan").changed() {
+                    self.editor.invalidate();
+                }
             });
             ui.add_space(16.0);
             ui.separator();
@@ -323,6 +388,7 @@ impl PlanwrightApp {
                 (Layout::Plan, "Plan", "Draw and edit the floor plan"),
                 (Layout::Split, "Plan + 3D", "Edit the plan and see the model update beside it"),
                 (Layout::Model, "3D", "Look at and walk through the model"),
+                (Layout::Production, "Cut list & quote", "Cut list, sheet layouts, bill of materials and the quote"),
             ] {
                 if ui.selectable_label(self.layout == l, label).on_hover_text(tip).clicked() {
                     self.layout = l;
@@ -332,7 +398,8 @@ impl PlanwrightApp {
             ui.menu_button("Help", |ui| {
                 ui.set_max_width(380.0);
                 for line in [
-                    "Tools: V select · W wall · D door · N window · R room name · M measure.",
+                    "Tools: V select · W wall · D door · N window · R room name · K cabinet · U furniture · E electrical · M measure.",
+                    "Cabinets: pick a type and width, then click along a wall on the side it stands. Select a wall to fill it with cabinets or fit worktops. Select a cabinet to type its sizes; the units after it move along.",
                     "Walls: click corner to corner. Type a length and press Enter for an exact wall (3450, 3.45m, or 3450<90 for an angle). Double-click or Esc ends the run.",
                     "Snapping finds corners, midpoints, walls, 15° steps and the grid. Hold Alt to place freely; S turns snapping off.",
                     "Edit: drag corners, walls, doors and windows. Arrow keys nudge by 10 mm (Shift: one grid step). Double-click a wall to type its length.",
@@ -368,7 +435,7 @@ impl PlanwrightApp {
                     self.editor.set_tool(t);
                     // The tools draw on the plan: picking one while only the 3D view shows brings
                     // the plan back beside it.
-                    if self.layout == Layout::Model {
+                    if matches!(self.layout, Layout::Model | Layout::Production) {
                         self.layout = Layout::Split;
                     }
                 }
@@ -488,11 +555,67 @@ impl eframe::App for PlanwrightApp {
                     crate::props::panel(ui, &mut self.session, &mut self.editor)
                 });
             });
+        if let Some(m) = self.editor.texture_request.take() {
+            self.texture_for = Some(m);
+            self.host.choose_image();
+        }
+        if let Some(picked) = self.host.poll_image() {
+            match (picked, self.texture_for.take()) {
+                (Ok((name, bytes)), Some(m)) => match pw_doc::texture::data_url(&bytes) {
+                    Ok(url) => {
+                        let size = self
+                            .session
+                            .document()
+                            .materials
+                            .get(&m)
+                            .and_then(|d| d.texture.as_ref().map(|t| t.size))
+                            .unwrap_or([600, 600]);
+                        if self
+                            .run(
+                                "material.update",
+                                serde_json::json!({ "material": m, "texture": { "image": url, "size": size } }),
+                            )
+                            .is_some()
+                        {
+                            self.notify(format!("{name} is now the texture of {m}"));
+                        }
+                    }
+                    Err(e) => self.editor.message = Some((false, format!("{name}: {e}"))),
+                },
+                (Err(e), _) => self.editor.message = Some((false, e)),
+                (Ok(_), None) => {}
+            }
+        }
+        if let Some(x) = self.editor.export_request.take() {
+            let title = self.file_name().trim_end_matches(".planwright").to_owned();
+            let name = format!("{title} {}.{}", x.name, x.ext);
+            self.export_with(x.command, x.params, x.key, &name, x.mime);
+        }
+        if std::mem::take(&mut self.editor.price_import_request) {
+            self.importing_prices = true;
+            self.host.choose_open();
+        }
+        if self.layout == Layout::Production {
+            CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(TOKENS.paper)
+                        .inner_margin(Margin::symmetric(16, 10)),
+                )
+                .show(ui, |ui| {
+                    self.editor.refresh(&self.session);
+                    self.hover = None;
+                    self.production.show(ui, &mut self.session, &mut self.editor);
+                });
+            self.discard_dialog(ui);
+            return;
+        }
         CentralPanel::no_frame().show(ui, |ui| {
             self.editor.refresh(&self.session);
             let full = ui.available_rect_before_wrap();
             let half = full.width() / 2.0;
             let (plan, model) = match self.layout {
+                Layout::Production => (None, None),
                 Layout::Plan => (Some(full), None),
                 Layout::Model => (None, Some(full)),
                 Layout::Split => (
@@ -542,6 +665,7 @@ impl eframe::App for PlanwrightApp {
             Layout::Plan => "plan",
             Layout::Split => "split",
             Layout::Model => "3d",
+            Layout::Production => "production",
         };
         storage.set_string(LAYOUT, layout.to_owned());
     }

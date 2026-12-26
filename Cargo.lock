@@ -2554,20 +2554,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-cutlist"
+version = "0.1.0"
+dependencies = [
+ "pw-doc",
+ "pw-geom",
+ "pw-parametric",
+ "serde",
+]
+
+[[package]]
 name = "pw-doc"
 version = "0.1.0"
 dependencies = [
+ "png",
  "pw-geom",
  "serde",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]
 name = "pw-drawings"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "pw-doc",
  "pw-geom",
+ "pw-parametric",
  "pw-topology",
 ]
 
@@ -2576,9 +2590,12 @@ name = "pw-engine"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "pw-cutlist",
  "pw-doc",
  "pw-drawings",
  "pw-geom",
+ "pw-mesh",
+ "pw-parametric",
  "pw-topology",
  "serde_json",
 ]
@@ -2595,10 +2612,20 @@ name = "pw-mesh"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "png",
  "pw-doc",
  "pw-geom",
+ "pw-parametric",
  "pw-topology",
  "serde_json",
+]
+
+[[package]]
+name = "pw-parametric"
+version = "0.1.0"
+dependencies = [
+ "pw-doc",
+ "pw-geom",
 ]
 
 [[package]]
@@ -2617,11 +2644,14 @@ dependencies = [
  "eframe",
  "egui",
  "log",
+ "naga",
+ "pw-cutlist",
  "pw-doc",
  "pw-drawings",
  "pw-engine",
  "pw-geom",
  "pw-mesh",
+ "pw-parametric",
  "pw-topology",
  "serde_json",
 ]

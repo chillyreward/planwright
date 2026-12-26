@@ -23,6 +23,11 @@ pub struct Tokens {
     pub plan_muted: Color32,
     /// Background of the small labels that follow the pointer.
     pub chip: Color32,
+    /// Fill under cabinets, worktops and furniture on the plan.
+    pub item_fill: Color32,
+    /// Refusals: where a placement would not be allowed. Always drawn dashed with a cross,
+    /// so it never relies on colour alone next to the orange accent.
+    pub danger: Color32,
 }
 
 pub const TOKENS: Tokens = Tokens {
@@ -38,7 +43,19 @@ pub const TOKENS: Tokens = Tokens {
     floor: Color32::from_rgb(0xEF, 0xEB, 0xE2),
     plan_muted: Color32::from_rgb(0x5F, 0x63, 0x68),
     chip: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    item_fill: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    danger: Color32::from_rgb(0xA5, 0x1D, 0x2D),
 };
+
+/// Pale fills that tell neighbouring parts apart on sheet layouts (ink stays readable on all).
+pub const PART_FILLS: [Color32; 6] = [
+    Color32::from_rgb(0xE9, 0xE4, 0xD8),
+    Color32::from_rgb(0xDD, 0xE5, 0xE0),
+    Color32::from_rgb(0xE6, 0xDF, 0xE6),
+    Color32::from_rgb(0xE2, 0xE4, 0xEC),
+    Color32::from_rgb(0xEC, 0xE6, 0xDA),
+    Color32::from_rgb(0xDF, 0xE8, 0xE8),
+];
 
 /// Wall fill when a wall is hovered (graphite lifted towards the accent).
 pub fn hover_tint() -> Color32 {
@@ -63,21 +80,13 @@ pub fn install(ctx: &egui::Context) {
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     };
-    add(
-        &mut fonts,
-        "plex-sans",
-        include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
-    );
+    add(&mut fonts, "plex-sans", pw_drawings::fonts::PLEX_SANS);
     add(
         &mut fonts,
         "plex-sans-semibold",
-        include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
+        pw_drawings::fonts::PLEX_SANS_SEMIBOLD,
     );
-    add(
-        &mut fonts,
-        "plex-mono",
-        include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
-    );
+    add(&mut fonts, "plex-mono", pw_drawings::fonts::PLEX_MONO);
     // Plex first; egui's bundled fonts stay behind it as fallback for symbols Plex lacks.
     if let Some(f) = fonts.families.get_mut(&FontFamily::Proportional) {
         f.insert(0, "plex-sans".into());

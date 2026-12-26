@@ -13,7 +13,7 @@ use eframe::wgpu::util::DeviceExt;
 use egui::{Key, Rect, Response, Sense, Ui};
 use pw_engine::Session;
 use pw_mesh::shade::{self, BACKGROUND};
-use pw_mesh::{Material, Obstacles, Orbit, Scene, SceneOptions, Walker, build_scene};
+use pw_mesh::{Obstacles, Orbit, Scene, SceneOptions, Walker, build_scene};
 use pw_topology::Room;
 
 use crate::theme::TOKENS;
@@ -401,16 +401,22 @@ struct Vertex {
     pos: [f32; 3],
     normal: [f32; 3],
     color: [f32; 4],
+    uv: [f32; 2],
+    /// Texture layer, or −1 for a plain colour.
+    layer: f32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
+    sun_view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     forward: [f32; 4],
     sun: [f32; 4],
     k: [f32; 4],
+    /// x: one shadow-map texel in map coordinates, y: depth bias, z: normal offset (metres).
+    shadow: [f32; 4],
 }
 
 /// The image is a plain 8-bit texture holding sRGB-encoded colour (the shader encodes it): egui
@@ -418,6 +424,11 @@ struct Uniforms {
 /// skip the encode when rendering into an sRGB texture).
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The sun's depth, packed into 24 bits of an ordinary 8-bit image (see view3d.wgsl).
+const SHADOW: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Material pictures are resized to this square and stacked in one array texture, with mipmaps.
+const TEX_SIDE: u32 = 512;
+const TEX_MIPS: u32 = 10;
 
 struct Target {
     size: [u32; 2],
@@ -432,13 +443,79 @@ struct Gpu {
     glass_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    surfaces_layout: wgpu::BindGroupLayout,
+    /// Material pictures and the sun's shadow map.
+    surfaces: wgpu::BindGroup,
+    /// What the picture array was built from, so it is only rebuilt when pictures change.
+    texture_key: Vec<(String, usize, [u64; 2])>,
+    sampler: wgpu::Sampler,
+    /// The sun's depth map, built on the CPU (see view3d.wgsl).
+    shadow: wgpu::Texture,
+    shadow_view: wgpu::TextureView,
     vertices: Option<wgpu::Buffer>,
     indices: Option<wgpu::Buffer>,
     opaque_count: u32,
     glass_count: u32,
+    /// The sun's view of the current model.
+    sun_view_proj: [[f32; 4]; 4],
     samples: u32,
     target: Option<Target>,
     device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+/// One picture as a `TEX_SIDE`² sRGB image and its mip levels, each half the size of the last.
+fn mip_chain(img: &pw_doc::texture::Decoded) -> Vec<Vec<u8>> {
+    let side = TEX_SIDE as usize;
+    let (w, h) = (img.width.max(1) as usize, img.height.max(1) as usize);
+    let px = |x: usize, y: usize, k: usize| {
+        f32::from(
+            img.rgba
+                .get((y.min(h - 1) * w + x.min(w - 1)) * 4 + k)
+                .copied()
+                .unwrap_or(0),
+        )
+    };
+    let mut level = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let (fx, fy) = (
+                (x as f32 + 0.5) * w as f32 / side as f32 - 0.5,
+                (y as f32 + 0.5) * h as f32 / side as f32 - 0.5,
+            );
+            let (x0, y0) = (fx.floor().max(0.0) as usize, fy.floor().max(0.0) as usize);
+            let (tx, ty) = ((fx - x0 as f32).clamp(0.0, 1.0), (fy - y0 as f32).clamp(0.0, 1.0));
+            for k in 0..4 {
+                let top = px(x0, y0, k) * (1.0 - tx) + px(x0 + 1, y0, k) * tx;
+                let bot = px(x0, y0 + 1, k) * (1.0 - tx) + px(x0 + 1, y0 + 1, k) * tx;
+                level.push((top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+    let mut chain = vec![level];
+    let mut s = side;
+    while s > 1 && chain.len() < TEX_MIPS as usize {
+        let prev = chain.last().map(Vec::as_slice).unwrap_or(&[]);
+        let n = s / 2;
+        let mut next = Vec::with_capacity(n * n * 4);
+        for y in 0..n {
+            for x in 0..n {
+                for k in 0..4 {
+                    let at = |xx: usize, yy: usize| {
+                        u32::from(prev.get((yy * s + xx) * 4 + k).copied().unwrap_or(0))
+                    };
+                    let sum = at(2 * x, 2 * y)
+                        + at(2 * x + 1, 2 * y)
+                        + at(2 * x, 2 * y + 1)
+                        + at(2 * x + 1, 2 * y + 1);
+                    next.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        chain.push(next);
+        s = n;
+    }
+    chain
 }
 
 impl Gpu {
@@ -471,6 +548,34 @@ impl Gpu {
                 count: None,
             }],
         });
+        let tex_entry = |binding: u32, ty: wgpu::BindingType| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let surfaces_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("planwright 3d surfaces"),
+            entries: &[
+                tex_entry(
+                    0,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
+                tex_entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                tex_entry(
+                    2,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+            ],
+        });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("planwright 3d uniforms"),
             size: std::mem::size_of::<Uniforms>() as u64,
@@ -487,10 +592,15 @@ impl Gpu {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("planwright 3d"),
-            bind_group_layouts: &[Some(&bgl)],
+            bind_group_layouts: &[Some(&bgl), Some(&surfaces_layout)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2, 4 => Float32];
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attrs,
+        })];
         let pipeline = |transparent: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if transparent {
@@ -503,11 +613,7 @@ impl Gpu {
                     module: &shader,
                     entry_point: Some("vs"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attrs,
-                    })],
+                    buffers: &buffers,
                 },
                 primitive: wgpu::PrimitiveState {
                     // Faces are lit from whichever side is seen, so nothing is culled.
@@ -552,29 +658,223 @@ impl Gpu {
                 cache: None,
             })
         };
+        let side = shade::SHADOW_MAP;
+        let map_texture = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let shadow = map_texture(
+            "planwright 3d shadow map",
+            SHADOW,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let shadow_view = shadow.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("planwright 3d pictures"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let surfaces = Self::surfaces(device, &rs.queue, &surfaces_layout, &[], &sampler, &shadow_view);
         Self {
             opaque_pipeline: pipeline(false),
             glass_pipeline: pipeline(true),
             uniforms,
             bind_group,
+            surfaces_layout,
+            surfaces,
+            texture_key: Vec::new(),
+            sampler,
+            shadow,
+            shadow_view,
             vertices: None,
             indices: None,
             opaque_count: 0,
             glass_count: 0,
+            sun_view_proj: [[0.0; 4]; 4],
             samples,
             target: None,
             device: device.clone(),
+            queue: rs.queue.clone(),
         }
     }
 
-    /// Sends the model's triangles to the GPU: everything solid first, then the glass.
+    /// The picture array (at least one white layer) and the shadow map, as one bind group.
+    fn surfaces(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        pictures: &[&pw_doc::texture::Decoded],
+        sampler: &wgpu::Sampler,
+        shadow_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        // At least two layers: OpenGL (WebGL2 included) decides a texture's kind from its layer
+        // count when it is created, and one layer would make it a plain 2D texture.
+        let layers = pictures.len().max(2) as u32;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("planwright 3d pictures"),
+            size: wgpu::Extent3d {
+                width: TEX_SIDE,
+                height: TEX_SIDE,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: TEX_MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let white = pw_doc::texture::Decoded {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        };
+        let mut list: Vec<&pw_doc::texture::Decoded> = pictures.to_vec();
+        while list.len() < layers as usize {
+            list.push(&white);
+        }
+        for (layer, img) in list.iter().enumerate() {
+            for (mip, data) in mip_chain(img).iter().enumerate() {
+                let side = (TEX_SIDE >> mip).max(1);
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: mip as u32,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: layer as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * side),
+                        rows_per_image: Some(side),
+                    },
+                    wgpu::Extent3d {
+                        width: side,
+                        height: side,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("planwright 3d surfaces"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(shadow_view),
+                },
+            ],
+        })
+    }
+
+    /// Sends the model to the GPU: everything solid first, then the glass; and its pictures when
+    /// they changed.
     fn upload(&mut self, scene: &Scene) {
+        let max_layers = self.device.limits().max_texture_array_layers as usize;
+        let usable = scene.textures.len().min(max_layers);
+        let key: Vec<(String, usize, [u64; 2])> = scene
+            .textures
+            .iter()
+            .take(usable)
+            .map(|t| {
+                (
+                    t.material.clone(),
+                    t.source.len(),
+                    [t.image.width as u64, t.image.height as u64],
+                )
+            })
+            .collect();
+        if key != self.texture_key {
+            let pictures: Vec<&pw_doc::texture::Decoded> = scene
+                .textures
+                .iter()
+                .take(usable)
+                .map(|t| t.image.as_ref())
+                .collect();
+            self.surfaces = Self::surfaces(
+                &self.device,
+                &self.queue,
+                &self.surfaces_layout,
+                &pictures,
+                &self.sampler,
+                &self.shadow_view,
+            );
+            self.texture_key = key;
+        }
+        // The same shadow map the CPU renderer uses, so the app and its test pictures agree.
+        let map = pw_mesh::ShadowMap::build(scene, shade::SHADOW_MAP);
+        self.sun_view_proj = map.view_proj.to_cols_array_2d();
+        let side = map.size();
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.shadow,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &map.packed_rgba(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * side),
+                rows_per_image: Some(side),
+            },
+            wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+        );
         let mut verts: Vec<Vertex> = Vec::new();
         let mut opaque: Vec<u32> = Vec::new();
         let mut glass: Vec<u32> = Vec::new();
-        for m in Material::ALL {
-            let Some(mesh) = scene.mesh(m) else { continue };
-            let [r, g, b, a] = shade::srgba(m);
+        for (&m, mesh) in &scene.parts {
+            let (rgba, layer) = match m {
+                pw_mesh::Material::Texture(i) if (i as usize) < usable => (shade::srgba(m), f32::from(i)),
+                // More pictures than the GPU can stack: the rest show their average colour.
+                pw_mesh::Material::Texture(i) => {
+                    let [r, g, b] = scene
+                        .textures
+                        .get(i as usize)
+                        .map_or([0x99; 3], |t| t.image.average());
+                    ([r, g, b, 255], -1.0)
+                }
+                _ => (shade::srgba(m), -1.0),
+            };
+            let [r, g, b, a] = rgba;
             let color = [
                 shade::srgb_to_linear(r),
                 shade::srgb_to_linear(g),
@@ -582,11 +882,19 @@ impl Gpu {
                 a as f32 / 255.0,
             ];
             let base = verts.len() as u32;
-            verts.extend(mesh.positions.iter().zip(&mesh.normals).map(|(p, n)| Vertex {
-                pos: p.to_array(),
-                normal: n.to_array(),
-                color,
-            }));
+            verts.extend(
+                mesh.positions
+                    .iter()
+                    .zip(&mesh.normals)
+                    .enumerate()
+                    .map(|(i, (p, n))| Vertex {
+                        pos: p.to_array(),
+                        normal: n.to_array(),
+                        color,
+                        uv: mesh.uvs.get(i).map_or([0.0; 2], |u| u.to_array()),
+                        layer,
+                    }),
+            );
             let out = if m.is_transparent() {
                 &mut glass
             } else {
@@ -689,12 +997,20 @@ impl Gpu {
         let aspect = size[0] as f32 / size[1].max(1) as f32;
         let sun = shade::sun();
         let fwd = camera.forward();
+        let side = shade::SHADOW_MAP;
         let u = Uniforms {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
+            sun_view_proj: self.sun_view_proj,
             eye: [camera.eye.x, camera.eye.y, camera.eye.z, 1.0],
             forward: [fwd.x, fwd.y, fwd.z, 0.0],
             sun: [sun.x, sun.y, sun.z, 0.0],
             k: [shade::SKY, shade::GROUND, shade::SUN_STRENGTH, shade::HEADLIGHT],
+            shadow: [
+                1.0 / side as f32,
+                shade::SHADOW_BIAS,
+                shade::SHADOW_NORMAL_OFFSET,
+                0.0,
+            ],
         };
         rs.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         let (opaque_count, glass_count) = (self.opaque_count, self.glass_count);
@@ -741,6 +1057,7 @@ impl Gpu {
             });
             if let (Some(vb), Some(ib)) = (&self.vertices, &self.indices) {
                 pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &self.surfaces, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_pipeline(&self.opaque_pipeline);
@@ -804,7 +1121,50 @@ mod tests {
         let orbit_tris = v.scene.triangle_count();
         v.walk_in(&rooms, None);
         v.rebuild(&s, &rooms);
-        assert!(v.scene.mesh(Material::Ceiling).is_some());
+        assert!(v.scene.mesh(pw_mesh::Material::Ceiling).is_some());
         assert!(v.scene.triangle_count() > orbit_tris);
+    }
+}
+
+#[cfg(test)]
+mod shader_tests {
+    #[test]
+    fn the_shader_validates_and_translates_for_webgl2() {
+        let module = naga::front::wgsl::parse_str(include_str!("view3d.wgsl")).unwrap();
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+        for (stage, entry) in [
+            (naga::ShaderStage::Vertex, "vs"),
+            (naga::ShaderStage::Fragment, "fs"),
+        ] {
+            let mut out = String::new();
+            let options = naga::back::glsl::Options {
+                version: naga::back::glsl::Version::Embedded {
+                    version: 300,
+                    is_webgl: true,
+                },
+                ..Default::default()
+            };
+            let pipeline = naga::back::glsl::PipelineOptions {
+                shader_stage: stage,
+                entry_point: entry.into(),
+                multiview: None,
+            };
+            let mut w = naga::back::glsl::Writer::new(
+                &mut out,
+                &module,
+                &info,
+                &options,
+                &pipeline,
+                naga::proc::BoundsCheckPolicies::default(),
+            )
+            .unwrap();
+            w.write().unwrap();
+            assert!(out.contains("void main"), "{entry}");
+        }
     }
 }

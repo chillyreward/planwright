@@ -18,6 +18,9 @@ use crate::paint::{PaintStyle, fill_polygon, paint_shapes, text_centered};
 use crate::theme::{TOKENS, numbers, strong};
 use crate::widgets::parse_mm;
 
+mod place;
+pub use place::Catalog;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
@@ -25,16 +28,22 @@ pub enum Tool {
     Door,
     Window,
     Room,
+    Cabinet,
+    Furniture,
+    Electrical,
     Measure,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [
+    pub const ALL: [Tool; 9] = [
         Tool::Select,
         Tool::Wall,
         Tool::Door,
         Tool::Window,
         Tool::Room,
+        Tool::Cabinet,
+        Tool::Furniture,
+        Tool::Electrical,
         Tool::Measure,
     ];
 
@@ -45,6 +54,9 @@ impl Tool {
             Tool::Door => "Door",
             Tool::Window => "Window",
             Tool::Room => "Room",
+            Tool::Cabinet => "Cabinet",
+            Tool::Furniture => "Furniture",
+            Tool::Electrical => "Electrical",
             Tool::Measure => "Measure",
         }
     }
@@ -56,6 +68,9 @@ impl Tool {
             Tool::Door => Key::D,
             Tool::Window => Key::N,
             Tool::Room => Key::R,
+            Tool::Cabinet => Key::K,
+            Tool::Furniture => Key::U,
+            Tool::Electrical => Key::E,
             Tool::Measure => Key::M,
         }
     }
@@ -67,6 +82,9 @@ impl Tool {
             Tool::Door => "D",
             Tool::Window => "N",
             Tool::Room => "R",
+            Tool::Cabinet => "K",
+            Tool::Furniture => "U",
+            Tool::Electrical => "E",
             Tool::Measure => "M",
         }
     }
@@ -74,7 +92,9 @@ impl Tool {
     /// What to do next, for the status bar.
     pub fn hint(self, drawing: bool) -> &'static str {
         match (self, drawing) {
-            (Tool::Select, _) => "Click to select · drag corners, walls, doors and windows · Delete removes",
+            (Tool::Select, _) => {
+                "Click to select · drag corners, walls, openings, cabinets, furniture and points · Delete removes"
+            }
             (Tool::Wall, false) => "Click to start a wall, or type x,y and press Enter",
             (Tool::Wall, true) => {
                 "Click the next corner · type a length (or length<angle) and press Enter · double-click or Esc to finish"
@@ -82,6 +102,13 @@ impl Tool {
             (Tool::Door, _) => "Click on a wall to place a door · the side you click is the side it opens to",
             (Tool::Window, _) => "Click on a wall to place a window",
             (Tool::Room, _) => "Click inside a room to name it",
+            (Tool::Cabinet, _) => {
+                "Click along a wall to place the cabinet on that side · it snaps to wall ends and its neighbours · Alt places freely"
+            }
+            (Tool::Furniture, _) => "Click to place · [ and ] turn it by 90° before placing",
+            (Tool::Electrical, _) => {
+                "Click near a wall for sockets and switches, anywhere in a room for lights"
+            }
             (Tool::Measure, _) => "Click two points to measure",
         }
     }
@@ -95,6 +122,10 @@ pub enum Selection {
     Vertex(String),
     /// A room, remembered by a point inside it (rooms are derived and have no stored id).
     Room(PointMm),
+    /// A cabinet, worktop or piece of furniture.
+    Item(String),
+    /// A socket, switch or light.
+    Point(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +135,8 @@ enum Hit {
     Wall(String),
     Opening(String),
     Room(PointMm),
+    Item(String),
+    Point(String),
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +144,8 @@ enum Drag {
     Vertex(String),
     Wall { id: String, grab: V2 },
     Opening(String),
+    Item { id: String, grab: V2 },
+    Point(String),
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +169,18 @@ struct Cache {
     bounds: Option<(V2, V2)>,
 }
 
+/// A file a panel wants exported (see `Editor::export_request`).
+#[derive(Clone, Debug)]
+pub struct ExportRequest {
+    pub command: &'static str,
+    pub params: serde_json::Value,
+    pub name: String,
+    pub ext: &'static str,
+    pub mime: &'static str,
+    /// The key in the command's result that holds the file's text.
+    pub key: &'static str,
+}
+
 pub struct Editor {
     pub tool: Tool,
     pub selection: Selection,
@@ -151,6 +198,19 @@ pub struct Editor {
     cache: Option<Cache>,
     /// The latest refusal or result, for the status bar.
     pub message: Option<(bool, String)>,
+    /// What the Cabinet, Furniture and Electrical tools place next.
+    pub catalog: Catalog,
+    /// Show sockets, switches and lights on the plan.
+    pub show_electrical: bool,
+    /// An export a panel asked for: command, its parameters, file name, extension and MIME type.
+    /// The app runs it and hands the file to the platform.
+    pub export_request: Option<ExportRequest>,
+    /// A panel asked for a picture for this material's texture; the app opens the picker.
+    pub texture_request: Option<String>,
+    /// A panel asked to replace the price list with one from a file.
+    pub price_import_request: bool,
+    /// The item or point the placing tools would add at the pointer, and whether it fits.
+    place_ghost: Option<place::PlaceGhost>,
 }
 
 impl Default for Editor {
@@ -171,6 +231,12 @@ impl Default for Editor {
             inline_focus: false,
             cache: None,
             message: None,
+            catalog: Catalog::default(),
+            show_electrical: true,
+            export_request: None,
+            texture_request: None,
+            price_import_request: false,
+            place_ghost: None,
         }
     }
 }
@@ -222,6 +288,20 @@ impl Editor {
         }
     }
 
+    /// What the plan on screen shows (captions are drawn by the editor itself, sized to fit).
+    pub fn plan_options(&self) -> PlanOptions {
+        PlanOptions {
+            captions: false,
+            electrical: self.show_electrical,
+            ..Default::default()
+        }
+    }
+
+    /// Forces the plan to be rebuilt (after a view option such as the electrical layer changes).
+    pub fn invalidate(&mut self) {
+        self.cache = None;
+    }
+
     pub fn refresh(&mut self, session: &Session) {
         let rev = session.revision();
         if self.cache.as_ref().is_some_and(|c| c.revision == rev) {
@@ -229,14 +309,7 @@ impl Editor {
         }
         let doc = session.document();
         let rooms = detect_rooms(doc);
-        let shapes = pw_drawings::plan(
-            doc,
-            &rooms,
-            PlanOptions {
-                captions: false,
-                ..Default::default()
-            },
-        );
+        let shapes = pw_drawings::plan(doc, &rooms, self.plan_options());
         let bounds = pw_drawings::bounds(&shapes);
         self.cache = Some(Cache {
             revision: rev,
@@ -254,6 +327,8 @@ impl Editor {
                 .cache
                 .as_ref()
                 .is_some_and(|c| room_at(&c.rooms, pv(*p)).is_some()),
+            Selection::Item(id) => doc.items.contains_key(id),
+            Selection::Point(id) => doc.electrical.contains_key(id),
         };
         if !keep {
             self.selection = Selection::None;
@@ -280,6 +355,11 @@ impl Editor {
             // Corners are only grabbed where walls meet or end, never mid-wall.
             return Hit::Vertex(v);
         }
+        if self.show_electrical
+            && let Some(id) = place::point_at(doc, p, tol)
+        {
+            return Hit::Point(id);
+        }
         for o in doc.openings.values() {
             let Some(w) = doc.walls.get(&o.wall_id) else {
                 continue;
@@ -291,6 +371,9 @@ impl Editor {
             if pr.distance <= f.half + tol && (along - o.offset as f64).abs() <= half {
                 return Hit::Opening(o.id.clone());
             }
+        }
+        if let Some(id) = place::item_at(doc, p, &self.selection) {
+            return Hit::Item(id);
         }
         if let Some((w, _)) = nearest_wall(doc, p, tol) {
             return Hit::Wall(w);
@@ -396,6 +479,9 @@ impl Editor {
         if self.tool == Tool::Select {
             self.nudge(ui, session);
         }
+        if self.tool == Tool::Furniture {
+            self.catalog.turn_keys(ui);
+        }
     }
 
     fn nudge(&mut self, ui: &Ui, session: &mut Session) {
@@ -444,6 +530,32 @@ impl Editor {
                     self.run(session, "opening.update", json!({ "opening": id, "offset": off }));
                 }
             }
+            Selection::Item(id) => {
+                let along = session
+                    .document()
+                    .items
+                    .get(&id)
+                    .is_some_and(|i| i.on_wall().is_some());
+                let p = if along {
+                    json!({ "item": id, "along": d.0 + d.1 })
+                } else {
+                    json!({ "item": id, "dx": d.0, "dy": d.1 })
+                };
+                self.run(session, "item.move", p);
+            }
+            Selection::Point(id) => {
+                if let Some(e) = session.document().electrical.get(&id) {
+                    let p = match &e.mount {
+                        pw_doc::ElectricalMount::Wall { offset, .. } => {
+                            json!({ "point": id, "offset": offset + d.0 + d.1 })
+                        }
+                        pw_doc::ElectricalMount::Ceiling { .. } => {
+                            json!({ "point": id, "dx": d.0, "dy": d.1 })
+                        }
+                    };
+                    self.run(session, "electrical.update", p);
+                }
+            }
             _ => {}
         }
     }
@@ -476,6 +588,19 @@ impl Editor {
             }
             Selection::Room(p) => {
                 self.run(session, "room.name", json!({ "at": [p.x, p.y], "name": "" }));
+            }
+            Selection::Item(id) => {
+                if self.run(session, "item.delete", json!({ "item": id })).is_some() {
+                    self.selection = Selection::None;
+                }
+            }
+            Selection::Point(id) => {
+                if self
+                    .run(session, "electrical.delete", json!({ "point": id }))
+                    .is_some()
+                {
+                    self.selection = Selection::None;
+                }
             }
             Selection::None => {}
         }
@@ -601,6 +726,9 @@ impl Editor {
                 Tool::Select => self.select_tool(ui, session, view, frame, cursor, free),
                 Tool::Wall => self.wall_tool(session, view, frame, cursor, free),
                 Tool::Door | Tool::Window => self.opening_tool(session, frame, cursor, tol * 3.0),
+                Tool::Cabinet | Tool::Furniture | Tool::Electrical => {
+                    self.place_tool(session, view, frame, cursor, free);
+                }
                 Tool::Room => {
                     if resp.clicked()
                         && let Some(c) = cursor
@@ -639,7 +767,17 @@ impl Editor {
                 }
             }
         }
-        if matches!(self.tool, Tool::Wall | Tool::Measure | Tool::Door | Tool::Window) && resp.hovered() {
+        if matches!(
+            self.tool,
+            Tool::Wall
+                | Tool::Measure
+                | Tool::Door
+                | Tool::Window
+                | Tool::Cabinet
+                | Tool::Furniture
+                | Tool::Electrical
+        ) && resp.hovered()
+        {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
 
@@ -748,6 +886,14 @@ impl Editor {
                     self.selection = Selection::Wall(id.clone());
                     Some((Drag::Wall { id, grab: start }, Value::Null))
                 }
+                Hit::Item(id) => {
+                    self.selection = Selection::Item(id.clone());
+                    Some((Drag::Item { id, grab: start }, Value::Null))
+                }
+                Hit::Point(id) => {
+                    self.selection = Selection::Point(id.clone());
+                    Some((Drag::Point(id), Value::Null))
+                }
                 _ => None,
             };
         }
@@ -789,19 +935,14 @@ impl Editor {
                         None => ("", Value::Null),
                     }
                 }
+                Drag::Item { id, grab } => place::drag_item(doc, id, *grab, c, self.snap_on && !free),
+                Drag::Point(id) => place::drag_point(doc, id, c, self.snap_on && !free),
             };
             if !id.is_empty() {
                 match session.preview(id, &params) {
                     Ok(d) => {
                         let rooms = detect_rooms(&d);
-                        let shapes = pw_drawings::plan(
-                            &d,
-                            &rooms,
-                            PlanOptions {
-                                captions: false,
-                                ..Default::default()
-                            },
-                        );
+                        let shapes = pw_drawings::plan(&d, &rooms, self.plan_options());
                         self.preview = Some((d, rooms, shapes));
                         self.message = None;
                     }
@@ -837,6 +978,8 @@ impl Editor {
                 Hit::Wall(w) => Selection::Wall(w),
                 Hit::Opening(o) => Selection::Opening(o),
                 Hit::Room(p) => Selection::Room(p),
+                Hit::Item(i) => Selection::Item(i),
+                Hit::Point(e) => Selection::Point(e),
             };
         }
         if resp.double_clicked()
@@ -1083,6 +1226,8 @@ impl Editor {
                     }
                 }
                 Hit::Room(p) => room_outline(*p, Stroke::new(1.0, accent.gamma_multiply(0.45))),
+                Hit::Item(id) => place::outline_item(painter, rect, view, doc, id, thin),
+                Hit::Point(id) => place::outline_point(painter, rect, view, doc, id, thin),
                 Hit::None => {}
             }
         }
@@ -1139,6 +1284,8 @@ impl Editor {
                 }
             }
             Selection::Room(p) => room_outline(*p, strong_s),
+            Selection::Item(id) => place::outline_item(painter, rect, view, doc, id, strong_s),
+            Selection::Point(id) => place::outline_point(painter, rect, view, doc, id, strong_s),
             Selection::None => {}
         }
     }
@@ -1313,6 +1460,9 @@ impl Editor {
                 }
             }
             Tool::Room => {}
+            Tool::Cabinet | Tool::Furniture | Tool::Electrical => {
+                self.paint_place_ghost(painter, rect, view, cursor);
+            }
         }
     }
 
