@@ -2,12 +2,26 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use pw_ui::{Host, Opened};
+mod control;
 
-/// Real file dialogs and paths.
+use pw_ui::{ControlRequest, Host, Opened};
+
+/// Real file dialogs and paths, and the control channel when it is switched on.
 struct DesktopFiles {
     opened: Option<Result<Opened, String>>,
     image: Option<Result<(String, Vec<u8>), String>>,
+    plan: Option<Result<(String, Vec<u8>), String>>,
+    control: Option<control::Channel>,
+}
+
+fn read_picked(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::fs::read(path)
+        .map(|b| (name, b))
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))
 }
 
 impl Host for DesktopFiles {
@@ -87,12 +101,54 @@ impl Host for DesktopFiles {
     fn poll_image(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
         self.image.take()
     }
+
+    fn choose_plan(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Floor plan", &["png", "jpg", "jpeg", "pdf"])
+            .set_title("Choose a photo, scan or PDF of a floor plan")
+            .pick_file()
+        {
+            self.plan = Some(read_picked(&path));
+        }
+    }
+
+    fn poll_plan(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+        self.plan.take()
+    }
+
+    fn deliver_bytes(&mut self, name: &str, _mime: &str, bytes: &[u8]) -> Result<(), String> {
+        let ext = name.rsplit('.').next().unwrap_or("bin");
+        let Some(path) = self.choose_save_path(name, ext, &ext.to_uppercase()) else {
+            return Err("Export cancelled".into());
+        };
+        std::fs::write(&path, bytes).map_err(|e| format!("Could not write {path}: {e}"))
+    }
+
+    fn attach(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(c) = &self.control {
+            c.attach(ctx.clone());
+        }
+    }
+
+    fn poll_control(&mut self) -> Option<ControlRequest> {
+        self.control.as_ref().and_then(control::Channel::poll)
+    }
 }
 
 /// A design named on the command line (`planwright kitchen.planwright`), as a file manager passes
 /// it when a design is double-clicked.
 fn opened_from_args() -> Option<Result<Opened, String>> {
-    let path = std::path::PathBuf::from(std::env::args_os().nth(1)?);
+    let mut args = std::env::args_os().skip(1);
+    let mut first = None;
+    while let Some(a) = args.next() {
+        if a == "--control" {
+            args.next();
+            continue;
+        }
+        first = Some(a);
+        break;
+    }
+    let path = std::path::PathBuf::from(first?);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -111,6 +167,27 @@ fn opened_from_args() -> Option<Result<Opened, String>> {
 fn main() -> eframe::Result {
     env_logger::init();
     let opened = opened_from_args();
+    // `--control 7341` (or PLANWRIGHT_CONTROL=7341): accept commands from the MCP server and
+    // scripts on 127.0.0.1 only, with a token.
+    let port = std::env::args()
+        .skip_while(|a| a != "--control")
+        .nth(1)
+        .or_else(|| std::env::var("PLANWRIGHT_CONTROL").ok())
+        .and_then(|p| p.parse::<u16>().ok());
+    let control = match port.map(control::Channel::start) {
+        Some(Ok(c)) => {
+            eprintln!(
+                "Planwright control channel on 127.0.0.1:{} — token {}",
+                c.port, c.token
+            );
+            Some(c)
+        }
+        Some(Err(e)) => {
+            eprintln!("Planwright: no control channel: {e}");
+            None
+        }
+        None => None,
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(pw_ui::PRODUCT_NAME)
@@ -124,7 +201,12 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             Ok(Box::new(pw_ui::PlanwrightApp::new(
                 cc,
-                Box::new(DesktopFiles { opened, image: None }),
+                Box::new(DesktopFiles {
+                    opened,
+                    image: None,
+                    plan: None,
+                    control,
+                }),
             )))
         }),
     )

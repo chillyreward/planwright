@@ -234,8 +234,7 @@ pub fn price_list(s: &mut Session, _: &Value) -> R {
 /// another design, so a workshop keeps one list).
 pub fn price_import(s: &mut Session, p: &Value) -> R {
     let v = if let Some(path) = params::opt_str(p, "file") {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| CmdError::Refused(format!("could not read {path}: {e}")))?;
+        let text = crate::files::read_text(s, path)?;
         serde_json::from_str::<Value>(&text)
             .map_err(|e| CmdError::Refused(format!("{path} is not a price list: {e}")))?
     } else {
@@ -252,7 +251,7 @@ pub fn price_import(s: &mut Session, p: &Value) -> R {
 pub fn price_export(s: &mut Session, p: &Value) -> R {
     let text = serde_json::to_string_pretty(&s.document().production.prices)
         .map_err(|e| CmdError::Refused(e.to_string()))?;
-    crate::cmds::write_or_return(params::opt_str(p, "path"), "json", text)
+    crate::cmds::write_or_return(s, params::opt_str(p, "path"), "json", text)
 }
 
 /// `cutlist.get`: the cut list, sheet use and anything too big to cut, as data.
@@ -312,17 +311,23 @@ pub fn quote_get(s: &mut Session, _: &Value) -> R {
 
 pub fn export_cutlist_csv(s: &mut Session, p: &Value) -> R {
     let list = pw_cutlist::cut_list(s.document());
-    crate::cmds::write_or_return(params::opt_str(p, "path"), "csv", pw_cutlist::cut_list_csv(&list))
+    crate::cmds::write_or_return(
+        s,
+        params::opt_str(p, "path"),
+        "csv",
+        pw_cutlist::cut_list_csv(&list),
+    )
 }
 
 pub fn export_bom_csv(s: &mut Session, p: &Value) -> R {
     let pd = production(s.document());
-    crate::cmds::write_or_return(params::opt_str(p, "path"), "csv", pw_cutlist::bom_csv(&pd.bom))
+    crate::cmds::write_or_return(s, params::opt_str(p, "path"), "csv", pw_cutlist::bom_csv(&pd.bom))
 }
 
 pub fn export_quote_csv(s: &mut Session, p: &Value) -> R {
     let pd = production(s.document());
     crate::cmds::write_or_return(
+        s,
         params::opt_str(p, "path"),
         "csv",
         pw_cutlist::quote_csv(&pd.quote),
@@ -695,7 +700,7 @@ pub fn export_production_pdf(s: &mut Session, p: &Value) -> R {
     let project = params::opt_str(p, "title").unwrap_or("Untitled design");
     let date = params::opt_str(p, "date").map_or_else(crate::cmds::today, str::to_owned);
     let pdf = pw_drawings::pdf::to_pdf(&sheets, project, &date);
-    let mut out = crate::cmds::write_or_return(params::opt_str(p, "path"), "pdf", pdf)?;
+    let mut out = crate::cmds::write_or_return(s, params::opt_str(p, "path"), "pdf", pdf)?;
     out["sheets"] = json!(sheets.iter().map(|x| x.title.clone()).collect::<Vec<_>>());
     Ok(out)
 }

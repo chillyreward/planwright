@@ -11,11 +11,13 @@ pub mod gltf;
 pub mod raster;
 pub mod scene;
 pub mod shade;
+pub mod trace;
 
 pub use camera::{Camera, Orbit, Walker};
 pub use collide::Obstacles;
 pub use raster::{Image, ShadowMap, render};
-pub use scene::{Material, Mesh, Scene, SceneOptions, build_scene};
+pub use scene::{CeilingLight, Material, Mesh, Scene, SceneOptions, build_scene, ceiling_lights};
+pub use trace::{Progressive, TraceSettings, Tracer, photo};
 
 #[cfg(test)]
 mod tests;

@@ -476,9 +476,9 @@ pub fn export_json(s: &mut Session, _: &Value) -> R {
     Ok(json!({ "text": text }))
 }
 
-pub(crate) fn write_or_return(path: Option<&str>, key: &str, text: String) -> R {
+pub(crate) fn write_or_return(s: &Session, path: Option<&str>, key: &str, text: String) -> R {
     if let Some(path) = path {
-        std::fs::write(path, &text).map_err(|e| CmdError::Refused(format!("could not write {path}: {e}")))?;
+        crate::files::write(s, path, text.as_bytes())?;
         return Ok(json!({ "path": path, "bytes": text.len() }));
     }
     Ok(json!({ key: text }))
@@ -494,7 +494,7 @@ pub fn export_svg(s: &mut Session, p: &Value) -> R {
     let shapes = pw_drawings::plan(s.document(), &rooms, opts);
     let title = params::opt_str(p, "title").unwrap_or("Floor plan");
     let svg = pw_drawings::svg::to_svg(&shapes, title, &pw_drawings::svg::SvgStyle::default());
-    write_or_return(params::opt_str(p, "path"), "svg", svg)
+    write_or_return(s, params::opt_str(p, "path"), "svg", svg)
 }
 
 pub fn export_elevation(s: &mut Session, p: &Value) -> R {
@@ -504,7 +504,7 @@ pub fn export_elevation(s: &mut Session, p: &Value) -> R {
     let e = pw_drawings::elevation(s.document(), &rooms, wall, side)
         .ok_or_else(|| CmdError::Refused(format!("there is no wall {wall}")))?;
     let svg = pw_drawings::svg::to_svg(&e.shapes, &e.name, &pw_drawings::svg::SvgStyle::default());
-    write_or_return(params::opt_str(p, "path"), "svg", svg)
+    write_or_return(s, params::opt_str(p, "path"), "svg", svg)
 }
 
 /// Today's date (UTC) as YYYY-MM-DD, for title blocks. Falls back to an empty string where the
@@ -536,7 +536,7 @@ pub fn export_pdf(s: &mut Session, p: &Value) -> R {
     let date = params::opt_str(p, "date").map_or_else(today, str::to_owned);
     let pdf = pw_drawings::pdf::to_pdf(&sheets, project, &date);
     let pages = sheets.len();
-    let mut out = write_or_return(params::opt_str(p, "path"), "pdf", pdf)?;
+    let mut out = write_or_return(s, params::opt_str(p, "path"), "pdf", pdf)?;
     out["sheets"] = json!(
         sheets
             .iter()
@@ -554,6 +554,7 @@ pub fn export_dxf(s: &mut Session, p: &Value) -> R {
         .map(|sh| (format!("{}: {}", sh.title, sh.subtitle), sh.shapes))
         .collect();
     write_or_return(
+        s,
         params::opt_str(p, "path"),
         "dxf",
         pw_drawings::dxf::to_dxf(&drawings),
@@ -572,6 +573,7 @@ pub fn export_gltf(s: &mut Session, p: &Value) -> R {
     );
     let name = params::opt_str(p, "title").unwrap_or("Planwright design");
     write_or_return(
+        s,
         params::opt_str(p, "path"),
         "gltf",
         pw_mesh::gltf::to_gltf(&scene, name),
@@ -590,10 +592,7 @@ pub fn file_save(s: &mut Session, p: &Value) -> R {
         .document()
         .to_json()
         .map_err(|e| CmdError::Refused(e.to_string()))?;
-    // Write beside the target and rename, so a crash mid-save never leaves half a file.
-    let tmp = format!("{path}.saving");
-    std::fs::write(&tmp, &text).map_err(|e| CmdError::Refused(format!("could not save {path}: {e}")))?;
-    std::fs::rename(&tmp, &path).map_err(|e| CmdError::Refused(format!("could not save {path}: {e}")))?;
+    crate::files::write(s, &path, text.as_bytes())?;
     s.set_path(Some(path.clone()));
     s.mark_saved();
     Ok(json!({ "path": path, "bytes": text.len() }))
@@ -601,8 +600,7 @@ pub fn file_save(s: &mut Session, p: &Value) -> R {
 
 pub fn file_open(s: &mut Session, p: &Value) -> R {
     let path = params::str(p, "path")?.to_owned();
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| CmdError::Refused(format!("could not open {path}: {e}")))?;
+    let text = crate::files::read_text(s, &path)?;
     let notes = s.open_text(&text, Some(path.clone()))?;
     Ok(json!({ "path": path, "warnings": notes }))
 }

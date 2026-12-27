@@ -4,6 +4,7 @@
 //! also be done from the CLI, MCP or a script.
 
 mod app;
+mod assist;
 mod canvas;
 mod editor;
 mod host;
@@ -15,7 +16,7 @@ mod view3d;
 mod widgets;
 
 pub use app::PlanwrightApp;
-pub use host::{Host, NoFiles, Opened};
+pub use host::{ControlRequest, Host, NoFiles, Opened};
 
 /// Product name, in one place so it can be renamed.
 pub const PRODUCT_NAME: &str = "Planwright";

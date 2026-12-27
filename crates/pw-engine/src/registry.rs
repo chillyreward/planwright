@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{CmdError, Session, cmds, elec, items, production};
+use crate::{CmdError, Session, batch, cmds, elec, items, production, render, suggest};
 
 /// One user-visible action.
 pub struct CommandSpec {
@@ -354,6 +354,41 @@ pub static COMMANDS: &[CommandSpec] = &[
         "",
         false,
         elec::electrical_list
+    ),
+    cmd!(
+        "electrical.suggest",
+        "Suggest electrical points",
+        "rules: { worktopSockets, cookerUnits, roomSockets, roomLights, doorSwitches } (a rule left out is off; no rules at all: the example rules, see `rules` in the result) — returns steps for batch.run, changes nothing",
+        false,
+        suggest::electrical_suggest
+    ),
+    cmd!(
+        "batch.run",
+        "Apply steps as one change",
+        "steps: [{ cmd, params }] — all or nothing, one undo step",
+        false,
+        batch::batch_run
+    ),
+    cmd!(
+        "batch.preview",
+        "Preview steps",
+        "steps: [{ cmd, params }]; document: true to return the resulting design — changes nothing",
+        false,
+        batch::batch_preview
+    ),
+    cmd!(
+        "render.view",
+        "Picture of the 3D view",
+        "width (1280); height (800); view: { yaw, pitch } degrees, or walk: { x, y, yaw, pitch } plan mm; path: .png (else base64 `png`)",
+        false,
+        render::render_view
+    ),
+    cmd!(
+        "render.photo",
+        "Photo render",
+        "width; height; view or walk (as render.view); samples (64); bounces (4); sun (true); lights (true: the electrical layout's lights); denoise (true); guides: true adds depth, normal and edge passes; path: .png",
+        false,
+        render::render_photo
     ),
     cmd!("export.json", "Design as JSON", "", false, cmds::export_json),
     cmd!(

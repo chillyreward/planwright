@@ -462,6 +462,42 @@ fn add_electrical(scene: &mut Scene, doc: &DesignDocument, rooms: &[Room], e: &p
     }
 }
 
+/// A ceiling light or spotlight from the electrical layout, as a light source for photo renders.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CeilingLight {
+    /// World position (metres), just under the fitting.
+    pub at: Vec3,
+    /// Spotlights throw their light down; lights shine all round.
+    pub spot: bool,
+}
+
+/// Where the design's ceiling lights hang, at the same height the model draws their fittings.
+pub fn ceiling_lights(doc: &DesignDocument, rooms: &[Room]) -> Vec<CeilingLight> {
+    let mut out = Vec::new();
+    for e in doc.electrical.values() {
+        if !e.kind.on_ceiling() {
+            continue;
+        }
+        let Some((p, _, _)) = electrical_position(doc, e) else {
+            continue;
+        };
+        let ceiling = pw_topology::room_at(rooms, p)
+            .and_then(|r| {
+                r.walls
+                    .iter()
+                    .filter_map(|id| doc.walls.get(id))
+                    .map(|wl| wl.height)
+                    .min()
+            })
+            .unwrap_or(doc.meta.default_wall_height) as f64;
+        out.push(CeilingLight {
+            at: w(p, ceiling - 80.0),
+            spot: e.kind == pw_doc::ElectricalKind::Spotlight,
+        });
+    }
+    out
+}
+
 fn wall(scene: &mut Scene, doc: &DesignDocument, o: &WallOutline, opts: SceneOptions) {
     let f = o.frame;
     let height = o.height;

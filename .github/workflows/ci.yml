@@ -62,6 +62,27 @@ jobs:
           git add -A && git commit -qm "Web build of ${GITHUB_SHA::7} (${GITHUB_REF_NAME})"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" web-dist
 
+  python:
+    name: Python bindings and AI service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "crates/pw-py" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: cargo clippy --manifest-path crates/pw-py/Cargo.toml -- -D warnings
+      - run: pip install maturin pytest
+      - name: Build and install the bindings
+        run: |
+          maturin build --release --manifest-path crates/pw-py/Cargo.toml --out dist
+          pip install dist/*.whl
+      - run: pytest -q crates/pw-py/tests
+      - run: pip install -e "services/ai[test]"
+      - run: pytest -q services/ai
+
   windows:
     name: Windows app
     runs-on: windows-latest

@@ -730,7 +730,7 @@ pub fn material_add(s: &mut Session, p: &Value) -> R {
     }
     let texture = match p.get("texture") {
         None | Some(Value::Null) => None,
-        Some(t) => Some(texture_param(t)?),
+        Some(t) => Some(texture_param(s, t)?),
     };
     let id = next_id(s.document(), "m");
     s.doc_mut().materials.insert(
@@ -749,7 +749,7 @@ pub fn material_add(s: &mut Session, p: &Value) -> R {
 
 /// A texture from a command: `{ "image": data URL or base64 | "file": path, "size": [w, h] }`.
 /// A file is read here (desktop and CLI); the browser passes the picture's data URL.
-fn texture_param(t: &Value) -> Result<pw_doc::texture::TextureDef, CmdError> {
+fn texture_param(s: &Session, t: &Value) -> Result<pw_doc::texture::TextureDef, CmdError> {
     let size = t
         .get("size")
         .and_then(Value::as_array)
@@ -758,8 +758,7 @@ fn texture_param(t: &Value) -> Result<pw_doc::texture::TextureDef, CmdError> {
             CmdError::Refused("a texture needs `size`: [width, height] in mm of one tile".into())
         })?;
     let image = if let Some(path) = t.get("file").and_then(Value::as_str) {
-        let bytes =
-            std::fs::read(path).map_err(|e| CmdError::Refused(format!("could not read {path}: {e}")))?;
+        let bytes = crate::files::read_bytes(s, path)?;
         pw_doc::texture::data_url(&bytes).map_err(CmdError::Refused)?
     } else {
         let raw = t.get("image").and_then(Value::as_str).ok_or_else(|| {
@@ -812,10 +811,10 @@ pub fn material_update(s: &mut Session, p: &Value) -> R {
             };
             let mut with_image = t.clone();
             with_image["image"] = json!(old.image);
-            m.texture = Some(texture_param(&with_image)?);
+            m.texture = Some(texture_param(s, &with_image)?);
         }
         Some(t) => {
-            let def = texture_param(t)?;
+            let def = texture_param(s, t)?;
             // A picture without a colour of its own is drawn in its average colour on plans.
             if params::opt_str(p, "color").is_none()
                 && let Ok(d) = pw_doc::texture::decode(&def.image)

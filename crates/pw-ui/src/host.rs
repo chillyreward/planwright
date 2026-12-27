@@ -11,6 +11,14 @@ pub struct Opened {
     pub text: String,
 }
 
+/// A command from outside the window (the MCP server, a script) through the desktop app's
+/// control channel. The app runs it like a menu would and answers through `reply`.
+pub struct ControlRequest {
+    pub cmd: String,
+    pub params: serde_json::Value,
+    pub reply: Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>,
+}
+
 pub trait Host {
     /// True on the desktop: designs are saved to paths with the engine's `file.save` command.
     fn has_paths(&self) -> bool;
@@ -26,6 +34,23 @@ pub trait Host {
     fn choose_image(&mut self) {}
     /// The picture chosen with [`Host::choose_image`]: its file name and bytes.
     fn poll_image(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+        None
+    }
+    /// Starts choosing a floor plan to read (a photo, a scan or a PDF). The bytes arrive later
+    /// through [`Host::poll_plan`].
+    fn choose_plan(&mut self) {}
+    fn poll_plan(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+        None
+    }
+    /// Gives the person a binary file (a PNG render): a download, or a save dialog.
+    fn deliver_bytes(&mut self, _name: &str, _mime: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("files are not available here".into())
+    }
+    /// Called once with the window's context, so a host can wake the window when something
+    /// arrives from outside.
+    fn attach(&mut self, _ctx: &egui::Context) {}
+    /// The next command from the control channel, if the host has one.
+    fn poll_control(&mut self) -> Option<ControlRequest> {
         None
     }
 }

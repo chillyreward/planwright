@@ -4,7 +4,7 @@ Read this file in full before any task. The build plan is [`docs/RUST-PLAN.md`](
 
 ## 1. Product
 
-A design tool for **interior designers**, running in the browser (WebAssembly) and as a desktop app from one Rust codebase. A designer draws a floor plan in a precise 2D editor, walks through it in 3D, places parametric cabinets and furniture, and exports plans, elevations, electrical layouts, a cut list, a BOM and a quote. AI features come in stage 7. Reference products, for behaviour only: OPPEIN's design software, Coohom, 2020 Design. **Never copy their code, assets or wording.** Precision beats convenience: every value can be typed as an exact number.
+A design tool for **interior designers**, running in the browser (WebAssembly) and as a desktop app from one Rust codebase. A designer draws a floor plan in a precise 2D editor, walks through it in 3D, places parametric cabinets and furniture, and exports plans, elevations, electrical layouts, a cut list, a BOM and a quote. Stage 7 added helpers (plans from sketches and PDFs, layouts from descriptions, electrical suggestions, photo renders, MCP and Python): **a helper only ever proposes engine steps; the designer applies them as one undo step.** Reference products, for behaviour only: OPPEIN's design software, Coohom, 2020 Design. **Never copy their code, assets or wording.** Precision beats convenience: every value can be typed as an exact number.
 
 ## 2. Stack
 
@@ -21,8 +21,10 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 | 2 | `pw-topology`, `pw-parametric` | Wall graph, rooms and wall outlines (`outline`); cabinets → parts |
 | 3 | `pw-drawings`, `pw-mesh`, `pw-cutlist` | Drawings and exports; the 3D model, cameras, walkthrough collision and the CPU renderer; nesting, BOM, quote |
 | 4 | `pw-engine` | `Session`, the command registry, undo, selection, snapping |
-| 5 | `pw-ui`, `pw-mcp`, `pw-py` | egui front end; MCP server; Python bindings |
+| 5 | `pw-ui`, `pw-mcp`, `pw-py` | egui front end; MCP server (`planwright-mcp`); Python bindings (outside the Cargo workspace: built with maturin, tested in CI's `python` job) |
 | 6 | `planwright`, `planwright-web`, `planwright-cli` | Desktop app, web build, CLI |
+
+The AI service is Python in `services/ai` (FastAPI); it uses the engine only through `pw-py`, and returns engine steps, never documents.
 
 `cargo xtask layers` enforces: a crate depends only on lower layers, and **nothing below layer 5 depends on egui, eframe, wgpu, winit or rfd**. A new crate is added to `LAYERS` in `xtask/src/main.rs` in the same change.
 
@@ -36,7 +38,8 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 6. **Casing:** file and folder names are lowercase snake_case (Rust) or kebab-case (crates); module paths must match on-disk casing exactly. The developer syncs through OneDrive on Windows, which once caused a path-casing bug.
 7. **Accessibility:** text contrast ≥ 4.5:1, controls ≥ 3:1, every control reachable and usable by keyboard, every drawn surface named for screen readers (egui's AccessKit).
 8. **Tests check behaviour** ("the point under the pointer stays put while zooming", "a refused change leaves the design untouched"), not constants. A bug fix adds a test that fails without it.
-9. **No secrets** in code, logs or fixtures. New dependencies need a permissive licence (MIT, Apache-2.0, BSD, Zlib, OFL for fonts); note anything else before adding it.
+9. **No secrets** in code, logs or fixtures. Model keys live in the environment only (`services/ai/README.md`).
+10. **Helpers propose, the designer decides.** AI, rules and agents return steps; they run through `batch.run` (one undo step) after the designer sees them. Sessions driven by agents or Python are confined to given folders (`Session::set_file_roots`). New dependencies need a permissive licence (MIT, Apache-2.0, BSD, Zlib, OFL for fonts); note anything else before adding it.
 
 ## 5. Units and coordinate system (never deviate)
 
@@ -121,4 +124,4 @@ For professional designers: the precision of Linear and the calm of a drafting t
 
 ## 9. Commands to know
 
-`cargo run -p planwright` (desktop) · `cargo run -p planwright-cli -- run --script examples/two-bedroom-flat.json --export plan.svg` (headless) · `cargo run -p planwright-cli -- run --script examples/kitchen-flat.json --pdf set.pdf --dxf plan.dxf --gltf model.gltf` (drawing set and exports) · `cargo run -p planwright-cli -- commands` (every command and its parameters; stage 4–5 added `item.*`, `run.fill`, `worktop.fit`, `material.*`, `electrical.*`, `room.setFloor`, `export.elevation|pdf|dxf|gltf`; stage 6 added `production.set`, `price.*`, `cutlist.get`, `quote.get`, `export.cutlist|bom|quote|production`) · `cargo run -p planwright-cli -- export design.planwright --production pack.pdf --cutlist parts.csv --quote quote.csv` · `cd apps/planwright-web && trunk serve` (web, http://127.0.0.1:8080) · `cargo xtask ci` · `cargo xtask layers` · `cargo xtask wasm`
+`cargo run -p planwright` (desktop) · `cargo run -p planwright-cli -- run --script examples/two-bedroom-flat.json --export plan.svg` (headless) · `cargo run -p planwright-cli -- run --script examples/kitchen-flat.json --pdf set.pdf --dxf plan.dxf --gltf model.gltf` (drawing set and exports) · `cargo run -p planwright-cli -- commands` (every command and its parameters; stage 4–5 added `item.*`, `run.fill`, `worktop.fit`, `material.*`, `electrical.*`, `room.setFloor`, `export.elevation|pdf|dxf|gltf`; stage 6 added `production.set`, `price.*`, `quote.setTerms`, `worktop.*Cutout`, `cutlist.get`, `quote.get`, `export.cutlist|bom|quote|production`; stage 7 added `batch.run|preview`, `electrical.suggest`, `render.view|photo`) · `cargo run -p planwright-cli -- export design.planwright --production pack.pdf --cutlist parts.csv --quote quote.csv` · `cargo run -p planwright-cli -- render design.planwright --png photo.png --photo --samples 48` · `cargo run -p planwright -- --control 7341` (desktop app with the control channel) · `cargo run -p pw-mcp -- --open design.planwright --root ./designs` (MCP, headless) · `cd services/ai && planwright-ai` (assistant service; see its README) · `cd apps/planwright-web && trunk serve` (web, http://127.0.0.1:8080) · `cargo xtask ci` · `cargo xtask layers` · `cargo xtask wasm`

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "planwright"
+version = "0.1.0"
+description = "Python bindings to the Planwright design engine"
+requires-python = ">=3.10"
+license = { text = "UNLICENSED" }
+
+[tool.maturin]
+python-source = "python"
+module-name = "planwright._planwright"
+features = ["extension-module"]

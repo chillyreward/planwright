@@ -53,6 +53,7 @@ pub struct PlanwrightApp {
     /// The material waiting for the picture being chosen.
     texture_for: Option<String>,
     production: crate::production::ProductionView,
+    assist: crate::assist::Assist,
     /// The next file opened is a price list, not a design.
     importing_prices: bool,
 }
@@ -63,8 +64,9 @@ enum Pending {
 }
 
 impl PlanwrightApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, host: Box<dyn Host>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, mut host: Box<dyn Host>) -> Self {
         theme::install(&cc.egui_ctx);
+        host.attach(&cc.egui_ctx);
         let mut session = Session::new();
         let mut notice = None;
         if let Some(storage) = cc.storage
@@ -96,7 +98,74 @@ impl PlanwrightApp {
             notice_revision: session_rev,
             texture_for: None,
             production: Default::default(),
+            assist: {
+                let mut a = crate::assist::Assist::default();
+                if let Some(url) = cc.storage.and_then(|s| s.get_string(crate::assist::SERVICE_KEY))
+                    && !url.is_empty()
+                {
+                    a.service = url;
+                }
+                a
+            },
             importing_prices: false,
+        }
+    }
+
+    /// Commands from the control channel. Design commands run as if from a menu (one undo step
+    /// each); `ui.*` commands drive the window itself.
+    fn control(&mut self, ctx: &egui::Context) {
+        while let Some(req) = self.host.poll_control() {
+            let r = match req.cmd.as_str() {
+                "ui.layout" => {
+                    let layout = match req.params["layout"].as_str() {
+                        Some("plan") => Some(Layout::Plan),
+                        Some("split") => Some(Layout::Split),
+                        Some("3d") => Some(Layout::Model),
+                        Some("production") => Some(Layout::Production),
+                        _ => None,
+                    };
+                    match layout {
+                        Some(l) => {
+                            self.layout = l;
+                            Ok(json!({ "layout": req.params["layout"] }))
+                        }
+                        None => Err("`layout` is plan, split, 3d or production".to_owned()),
+                    }
+                }
+                "ui.production" => self
+                    .production
+                    .select(req.params["tab"].as_str().unwrap_or_default())
+                    .map(|t| json!({ "tab": t })),
+                "ui.screenshot" => {
+                    let reply = req.reply;
+                    ctx.request_screenshot(move |img| {
+                        let [w, h] = img.resolution();
+                        let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                        let png = pw_engine::render::png_bytes(&pw_mesh::Image {
+                            width: w as u32,
+                            height: h as u32,
+                            rgba,
+                        });
+                        reply(
+                            png.map(|b| json!({ "png": pw_doc::texture::base64_encode(&b), "width": w, "height": h }))
+                                .map_err(|e| e.to_string()),
+                        );
+                    });
+                    ctx.request_repaint();
+                    continue;
+                }
+                "ui.suggest" => self.editor.suggest_from_value(&self.session, &req.params),
+                _ => {
+                    let r = self
+                        .session
+                        .execute(&req.cmd, &req.params)
+                        .map_err(|e| e.to_string());
+                    self.editor.invalidate();
+                    r
+                }
+            };
+            (req.reply)(r);
+            ctx.request_repaint();
         }
     }
 
@@ -394,6 +463,10 @@ impl PlanwrightApp {
                     self.layout = l;
                 }
             }
+            ui.menu_button("Assist", |ui| {
+                self.assist
+                    .menu(ui, &mut self.session, &mut self.editor, self.host.as_mut());
+            });
             ui.separator();
             ui.menu_button("Help", |ui| {
                 ui.set_max_width(380.0);
@@ -530,6 +603,7 @@ impl PlanwrightApp {
 
 impl eframe::App for PlanwrightApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.control(&ui.ctx().clone());
         self.poll_files();
         self.shortcuts(ui);
         let bar = Frame::new()
@@ -542,6 +616,14 @@ impl eframe::App for PlanwrightApp {
         Panel::bottom("status")
             .frame(bar)
             .show(ui, |ui| self.status_bar(ui));
+        self.assist
+            .show(ui, &mut self.session, &mut self.editor, self.host.as_mut());
+        if self.assist.has_bar(&self.editor) {
+            Panel::top("suggestion").frame(bar).show(ui, |ui| {
+                self.assist
+                    .suggestion_bar(ui, &mut self.session, &mut self.editor)
+            });
+        }
         Panel::left("tools")
             .frame(side)
             .exact_size(104.0)
@@ -668,6 +750,7 @@ impl eframe::App for PlanwrightApp {
             Layout::Production => "production",
         };
         storage.set_string(LAYOUT, layout.to_owned());
+        storage.set_string(crate::assist::SERVICE_KEY, self.assist.service.clone());
     }
 
     fn auto_save_interval(&self) -> std::time::Duration {

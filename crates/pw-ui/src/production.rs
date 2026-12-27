@@ -42,6 +42,19 @@ fn money(v: i64) -> String {
 }
 
 impl ProductionView {
+    /// Shows a tab by name (`cutlist`, `sheets`, `quote`, `prices`), for the control channel.
+    pub fn select(&mut self, tab: &str) -> Result<&'static str, String> {
+        let (t, name) = match tab {
+            "cutlist" => (Tab::CutList, "cutlist"),
+            "sheets" => (Tab::Sheets, "sheets"),
+            "quote" => (Tab::Quote, "quote"),
+            "prices" => (Tab::Prices, "prices"),
+            _ => return Err("`tab` is cutlist, sheets, quote or prices".into()),
+        };
+        self.tab = t;
+        Ok(name)
+    }
+
     pub fn show(&mut self, ui: &mut Ui, session: &mut Session, ed: &mut Editor) {
         let rev = session.revision();
         if self.cache.as_ref().is_none_or(|(r, _)| *r != rev) {
