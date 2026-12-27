@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Planwright</title>
+  <meta name="theme-color" content="#F7F5F0">
+  <link rel="icon" href="/icon-529ddc1b92177efb.png" integrity="sha384-xD26Get9k/HR0tfrxOctsbkgRc3H7Pfa6rN0dtBexRL7OFNd5G31ITkkgqcoDgRL"/>
+  
+  <link rel="apple-touch-icon" href="icon.png">
+  
+<script type="module">
+import init, * as bindings from '/planwright-web-8195f422d1f159e3.js';
+
+window.wasmBindings = bindings;
+
+let wasm;
+try {
+
+    wasm = await init({ module_or_path: '/planwright-web-7f0d006ffc9a9f37_bg.wasm' });
+} catch (error) {
+    dispatchEvent(new CustomEvent("TrunkApplicationStartupFailed", {detail: {error}}));
+    throw error;
+}
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #F7F5F0; }
+    canvas#planwright { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
+    #loading { position: absolute; inset: 0; display: grid; place-items: center; font: 15px system-ui, sans-serif; color: #2B2F33; }
+  </style>
+<link rel="modulepreload" href="/planwright-web-8195f422d1f159e3.js" crossorigin="anonymous" integrity="sha384-2rP8Ys3AlCZhy/wirAH3pW3yQo4XVRk7bgaX8/dlgAMpCWGugktt7KgKQ1jk4jL/"><link rel="preload" href="/planwright-web-7f0d006ffc9a9f37_bg.wasm" crossorigin="anonymous" integrity="sha384-nynsr5hjB3GyonxzOapEFEQaOnhYZLJ7EMZDx0veaLhfd539mginr7C4W/uf/Dvk" as="fetch" type="application/wasm"></head>
+<body>
+  <canvas id="planwright"></canvas>
+  <div id="loading">Loading Planwright…</div>
+</body>
+</html>
