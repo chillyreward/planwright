@@ -6,6 +6,7 @@
 mod app;
 mod assist;
 mod canvas;
+mod cloud;
 mod editor;
 mod host;
 mod paint;

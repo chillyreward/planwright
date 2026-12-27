@@ -2515,6 +2515,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "env_logger",
+ "png",
  "pw-ui",
  "rfd",
  "serde_json",
@@ -2760,6 +2761,7 @@ dependencies = [
  "pw-mesh",
  "pw-parametric",
  "pw-topology",
+ "serde",
  "serde_json",
 ]
 
