@@ -37,6 +37,11 @@ jobs:
   web:
     name: web build (WebAssembly)
     runs-on: ubuntu-latest
+    env:
+      # The cloud settings the web build is made with (repository variables; not secrets).
+      PLANWRIGHT_SUPABASE_URL: ${{ vars.PLANWRIGHT_SUPABASE_URL }}
+      PLANWRIGHT_SUPABASE_KEY: ${{ vars.PLANWRIGHT_SUPABASE_KEY }}
+      PLANWRIGHT_WEB_URL: ${{ vars.PLANWRIGHT_WEB_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -82,6 +87,13 @@ jobs:
       - run: pytest -q crates/pw-py/tests
       - run: pip install -e "services/ai[test]"
       - run: pytest -q services/ai
+
+  supabase:
+    name: database rules (PostgreSQL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash supabase/tests/run-local.sh
 
   windows:
     name: Windows app

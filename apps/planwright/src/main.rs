@@ -141,7 +141,7 @@ fn opened_from_args() -> Option<Result<Opened, String>> {
     let mut args = std::env::args_os().skip(1);
     let mut first = None;
     while let Some(a) = args.next() {
-        if a == "--control" {
+        if a == "--control" || a == "--share" {
             args.next();
             continue;
         }
@@ -164,9 +164,27 @@ fn opened_from_args() -> Option<Result<Opened, String>> {
     )
 }
 
+/// The window and taskbar icon.
+fn icon() -> Option<eframe::egui::IconData> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/icon-256.png")));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    buf.truncate(info.buffer_size());
+    Some(eframe::egui::IconData {
+        rgba: buf,
+        width: info.width,
+        height: info.height,
+    })
+}
+
 fn main() -> eframe::Result {
     env_logger::init();
     let opened = opened_from_args();
+    let share = std::env::args().skip_while(|a| a != "--share").nth(1);
     // `--control 7341` (or PLANWRIGHT_CONTROL=7341): accept commands from the MCP server and
     // scripts on 127.0.0.1 only, with a token.
     let port = std::env::args()
@@ -192,13 +210,27 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(pw_ui::PRODUCT_NAME)
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_min_inner_size([900.0, 600.0])
+            .with_icon(std::sync::Arc::new(icon().unwrap_or_default())),
         ..Default::default()
     };
     eframe::run_native(
         pw_ui::PRODUCT_NAME,
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
+            // `--share <token>`: open a shared link's read-only walkthrough, as a client would.
+            if let Some(token) = share {
+                return Ok(Box::new(pw_ui::PlanwrightApp::viewer(
+                    cc,
+                    Box::new(DesktopFiles {
+                        opened: None,
+                        image: None,
+                        plan: None,
+                        control: None,
+                    }),
+                    &token,
+                )));
+            }
             Ok(Box::new(pw_ui::PlanwrightApp::new(
                 cc,
                 Box::new(DesktopFiles {

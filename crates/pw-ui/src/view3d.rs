@@ -46,6 +46,10 @@ pub struct View3d {
     /// Take keyboard focus on the next frame (after starting to walk from the toolbar), so W A S D
     /// drive the walker straight away.
     want_focus: bool,
+    /// An on-screen stick for walking (phones and tablets; switched on by the first touch).
+    pub touch_controls: bool,
+    /// Where the stick's knob is (its centre and the knob), drawn over the picture.
+    stick: Option<(egui::Pos2, egui::Pos2)>,
 }
 
 impl Default for View3d {
@@ -58,6 +62,8 @@ impl Default for View3d {
             scene: Scene::default(),
             obstacles: Obstacles::default(),
             framed: false,
+            touch_controls: false,
+            stick: None,
             gpu: None,
             error: None,
             id: egui::Id::unique("planwright.view3d"),
@@ -71,6 +77,8 @@ impl Default for View3d {
 /// Walking speed in mm per second, and with Shift held.
 const WALK: f64 = 1400.0;
 const RUN: f64 = 3200.0;
+/// Radius of the on-screen walking stick, in points (big enough for a thumb).
+const STICK_RADIUS: f32 = 52.0;
 /// Radians per pixel of drag.
 const TURN: f32 = 0.007;
 const LOOK: f32 = 0.004;
@@ -111,6 +119,13 @@ impl View3d {
                     .map(|p| ((p.y - y).atan2(p.x - x)) as f32)
             })
             .unwrap_or(0.0);
+        self.walker = Some(Walker::new(x, y, yaw));
+        self.mode = CameraMode::Walk;
+        self.want_focus = true;
+    }
+
+    /// Starts walking at a plan point, facing `yaw` (radians, plan angles).
+    pub fn walk_at(&mut self, x: f64, y: f64, yaw: f32) {
         self.walker = Some(Walker::new(x, y, yaw));
         self.mode = CameraMode::Walk;
         self.want_focus = true;
@@ -269,8 +284,20 @@ impl View3d {
                 TOKENS.ink,
             );
         }
+        if self.mode == CameraMode::Walk
+            && let Some((centre, knob)) = self.stick
+        {
+            painter.circle(
+                centre,
+                STICK_RADIUS,
+                TOKENS.chrome_raised.gamma_multiply(0.85),
+                egui::Stroke::new(1.0, TOKENS.border),
+            );
+            painter.circle_filled(knob, STICK_RADIUS * 0.42, TOKENS.ink.gamma_multiply(0.75));
+        }
         let hint = match self.mode {
             CameraMode::Orbit => "Drag to turn · right-drag to pan · scroll to zoom · F to frame",
+            CameraMode::Walk if self.touch_controls => "Drag the stick to walk · drag anywhere else to look",
             CameraMode::Walk => "W A S D or arrows to walk · Shift to hurry · drag to look · Esc to stop",
         };
         painter.text(
@@ -335,6 +362,35 @@ impl View3d {
                     let d = resp.drag_delta();
                     wk.look(d.x * LOOK, -d.y * LOOK);
                 }
+                if ui.input(|i| i.any_touches()) {
+                    self.touch_controls = true;
+                }
+                if self.touch_controls {
+                    // The stick: drag it the way you want to walk; the further, the faster.
+                    let r = STICK_RADIUS;
+                    let centre = rect.left_bottom() + egui::vec2(r + 24.0, -(r + 40.0));
+                    let area = Rect::from_center_size(centre, egui::vec2(r * 2.0, r * 2.0));
+                    let stick = ui.interact(area, self.id.with("stick"), Sense::drag());
+                    stick.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Slider,
+                            true,
+                            "Walk: drag the way you want to go",
+                        )
+                    });
+                    let mut knob = centre;
+                    if let Some(p) = stick.interact_pointer_pos().filter(|_| stick.dragged()) {
+                        let v = p - centre;
+                        let v = if v.length() > r { v * (r / v.length()) } else { v };
+                        knob = centre + v;
+                        let dt = ui.input(|i| (i.stable_dt as f64).min(0.05));
+                        self.step(&mut wk, (-v.y / r) as f64, (v.x / r) as f64, false, dt);
+                        ui.ctx().request_repaint();
+                    }
+                    self.stick = Some((centre, knob));
+                } else {
+                    self.stick = None;
+                }
                 if focused {
                     let (fwd, side, hurry, dt, esc) = ui.input_mut(|i| {
                         let k = |a: Key, b: Key| (i.key_down(a) || i.key_down(b)) as i32 as f64;
@@ -351,23 +407,31 @@ impl View3d {
                         return;
                     }
                     if fwd != 0.0 || side != 0.0 {
-                        let f = wk.facing();
-                        let right = pw_geom::Vec2::new(-f.y, f.x);
-                        let dir = f * fwd + right * side;
-                        let len = dir.length().max(1e-9);
-                        let speed = if hurry { RUN } else { WALK };
-                        let step = dir * (speed * dt / len);
-                        let to = self
-                            .obstacles
-                            .slide(pw_geom::Vec2::new(wk.x, wk.y), step, Walker::RADIUS);
-                        wk.x = to.x;
-                        wk.y = to.y;
+                        self.step(&mut wk, fwd, side, hurry, dt);
                         ui.ctx().request_repaint();
                     }
                 }
                 self.walker = Some(wk);
             }
         }
+    }
+
+    /// Moves the walker `fwd` ahead and `side` to the right (each −1 to 1), sliding along walls.
+    fn step(&self, wk: &mut Walker, fwd: f64, side: f64, hurry: bool, dt: f64) {
+        let f = wk.facing();
+        let right = pw_geom::Vec2::new(-f.y, f.x);
+        let dir = f * fwd + right * side;
+        let len = dir.length();
+        if len < 1e-6 {
+            return;
+        }
+        let speed = if hurry { RUN } else { WALK } * len.min(1.0);
+        let step = dir * (speed * dt / len);
+        let to = self
+            .obstacles
+            .slide(pw_geom::Vec2::new(wk.x, wk.y), step, Walker::RADIUS);
+        wk.x = to.x;
+        wk.y = to.y;
     }
 
     /// Renders the model into the view's texture and returns the texture to show.

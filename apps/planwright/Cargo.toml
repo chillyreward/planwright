@@ -12,6 +12,30 @@ eframe = { workspace = true }
 env_logger = { workspace = true }
 rfd = "0.18"
 serde_json = { workspace = true }
+png = { workspace = true }
 
 [lints]
 workspace = true
+
+# Installers, made by cargo-packager (MIT/Apache-2.0) in .github/workflows/release.yml:
+# NSIS setup on Windows, a .dmg on macOS, .deb and AppImage on Linux. Signing happens there when
+# the certificates are in the repository's secrets; without them the installers are unsigned.
+[package.metadata.packager]
+product-name = "Planwright"
+identifier = "app.planwright.desktop"
+publisher = "Lenny Kidavi"
+authors = ["Lenny Kidavi"]
+category = "GraphicsAndDesign"
+description = "Floor plans, cabinets, walkthroughs, drawings, cut lists and quotes for interior designers"
+before-packaging-command = "cargo build --release -p planwright"
+out-dir = "../../target/packages"
+binaries = [{ path = "planwright", main = true }]
+binaries-dir = "../../target/release"
+icons = ["assets/icon.png", "assets/icon.ico"]
+file-associations = [{ extensions = ["planwright"], name = "Planwright design", description = "Planwright design", mime-type = "application/x-planwright" }]
+
+[package.metadata.packager.deb]
+depends = ["libgl1", "libxkbcommon0"]
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"

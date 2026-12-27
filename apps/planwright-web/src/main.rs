@@ -205,6 +205,14 @@ fn main() {
             log::error!("no document");
             return;
         };
+        let share = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .and_then(|q| {
+                q.trim_start_matches('?')
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("share=").map(str::to_owned))
+            })
+            .filter(|t| t.len() == 48 && t.chars().all(|c| c.is_ascii_hexdigit()));
         let Some(canvas) = document
             .get_element_by_id("planwright")
             .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
@@ -216,9 +224,13 @@ fn main() {
             .start(
                 canvas,
                 options,
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     let files = files::WebFiles::new(cc.egui_ctx.clone());
-                    Ok(Box::new(pw_ui::PlanwrightApp::new(cc, Box::new(files))))
+                    // `?share=<token>`: the client's read-only walkthrough.
+                    Ok(Box::new(match share {
+                        Some(token) => pw_ui::PlanwrightApp::viewer(cc, Box::new(files), &token),
+                        None => pw_ui::PlanwrightApp::new(cc, Box::new(files)),
+                    }))
                 }),
             )
             .await;

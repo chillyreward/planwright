@@ -1,0 +1,99 @@
+name: Release
+
+# Builds the desktop installers when a version tag is pushed (v0.2.0, …) or by hand, and attaches
+# them to a draft GitHub release for Lenny to check and publish. Nothing is published by itself.
+#
+# Signing (optional; without these secrets the installers are built unsigned and say so):
+#   Windows: WINDOWS_CERTIFICATE (base64 of a .pfx code-signing certificate), WINDOWS_CERTIFICATE_PASSWORD
+#   macOS:   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#            and for notarisation APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID
+# The web build's cloud settings (not secrets, but not committed): repository variables
+#   PLANWRIGHT_SUPABASE_URL, PLANWRIGHT_SUPABASE_KEY, PLANWRIGHT_WEB_URL.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  PLANWRIGHT_SUPABASE_URL: ${{ vars.PLANWRIGHT_SUPABASE_URL }}
+  PLANWRIGHT_SUPABASE_KEY: ${{ vars.PLANWRIGHT_SUPABASE_KEY }}
+  PLANWRIGHT_WEB_URL: ${{ vars.PLANWRIGHT_WEB_URL }}
+
+jobs:
+  installers:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, formats: nsis }
+          - { name: macOS, os: macos-latest, formats: dmg }
+          - { name: Linux, os: ubuntu-22.04, formats: "deb,appimage" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev libfuse2
+      - run: cargo install cargo-packager --locked
+      - name: Build the installers
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        working-directory: apps/planwright
+        run: cargo packager --release --formats ${{ matrix.formats }}
+      - name: Sign the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CERT: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:CERT) { Write-Host "No WINDOWS_CERTIFICATE secret: the installer is unsigned."; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match "x64" } | Sort-Object FullName -Descending | Select-Object -First 1
+          Get-ChildItem target/packages -Filter *.exe | ForEach-Object {
+            & $signtool.FullName sign /f $pfx /p $env:CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signing failed" }
+          }
+          Remove-Item $pfx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: planwright-${{ runner.os }}
+          path: |
+            target/packages/*.exe
+            target/packages/*.dmg
+            target/packages/*.deb
+            target/packages/*.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: installers
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: packages, merge-multiple: true }
+      - name: Checksums
+        run: cd packages && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: packages/*
+          body: |
+            Desktop installers for ${{ github.ref_name }}. Check them, then publish this draft.
+            Unsigned installers make Windows SmartScreen and macOS Gatekeeper warn on first start.

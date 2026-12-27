@@ -54,6 +54,9 @@ pub struct PlanwrightApp {
     texture_for: Option<String>,
     production: crate::production::ProductionView,
     assist: crate::assist::Assist,
+    cloud: crate::cloud::Cloud,
+    /// The read-only walkthrough of a shared link: its token, and whether the design arrived.
+    viewer: Option<(String, bool)>,
     /// The next file opened is a price list, not a design.
     importing_prices: bool,
 }
@@ -61,6 +64,7 @@ pub struct PlanwrightApp {
 enum Pending {
     New,
     Open,
+    Cloud(crate::cloud::Opened),
 }
 
 impl PlanwrightApp {
@@ -108,7 +112,137 @@ impl PlanwrightApp {
                 a
             },
             importing_prices: false,
+            cloud: {
+                let mut c = crate::cloud::Cloud::default();
+                c.restore(cc.storage);
+                c
+            },
+            viewer: None,
         }
+    }
+
+    /// The read-only walkthrough a share link opens: the shared design, 3D only, nothing editable
+    /// and nothing kept in this browser.
+    pub fn viewer(cc: &eframe::CreationContext<'_>, host: Box<dyn Host>, token: &str) -> Self {
+        let mut app = Self::new(cc, host);
+        app.session = Session::new();
+        app.layout = Layout::Model;
+        app.cloud.auth = None;
+        app.cloud.fetch_shared(&cc.egui_ctx, token);
+        app.view3d.touch_controls = true;
+        app.viewer = Some((token.to_owned(), false));
+        app
+    }
+
+    /// Where a client starts: in the room with the most cabinets (the kitchen, usually), standing
+    /// back from them and facing them; else in the largest room.
+    fn start_viewer_walk(&mut self) {
+        let doc = self.session.document();
+        let rooms = pw_topology::detect_rooms(doc);
+        let centres: Vec<pw_geom::Vec2> = doc
+            .items
+            .values()
+            .filter(|i| matches!(i.kind, pw_doc::ItemKind::Cabinet(_)))
+            .filter_map(|i| pw_topology::placement::item_frame(doc, i))
+            .map(|f| f.at(f.width / 2.0, f.depth / 2.0))
+            .collect();
+        let best = rooms
+            .iter()
+            .enumerate()
+            .map(|(k, r)| {
+                (
+                    k,
+                    centres
+                        .iter()
+                        .filter(|c| pw_geom::point_in_polygon(**c, &r.floor))
+                        .count(),
+                )
+            })
+            .max_by_key(|(_, n)| *n)
+            .filter(|(_, n)| *n > 0);
+        let Some((k, _)) = best else {
+            self.view3d.walk_in(&rooms, None);
+            return;
+        };
+        let Some(r) = rooms.get(k) else { return };
+        let inside: Vec<pw_geom::Vec2> = centres
+            .iter()
+            .copied()
+            .filter(|c| pw_geom::point_in_polygon(*c, &r.floor))
+            .collect();
+        let n = inside.len().max(1) as f64;
+        let target = inside.iter().fold(pw_geom::Vec2::new(0.0, 0.0), |a, c| a + *c) * (1.0 / n);
+        // Stand on the far side of the room from the cabinets, so they fill the view.
+        let far = r
+            .floor
+            .iter()
+            .max_by(|a, b| (**a - target).length().total_cmp(&(**b - target).length()))
+            .copied()
+            .unwrap_or(r.label_at);
+        let mut at = far + (target - far) * 0.25;
+        if !pw_geom::point_in_polygon(at, &r.floor) {
+            at = r.label_at;
+        }
+        let d = target - at;
+        self.view3d.walk_at(at.x, at.y, d.y.atan2(d.x) as f32);
+    }
+
+    fn viewer_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.cloud.poll(&ctx, &self.session);
+        let mut title = None;
+        if let Some((_, loaded)) = &mut self.viewer
+            && !*loaded
+        {
+            match self.cloud.shared.take() {
+                Some(Ok((name, version, text))) => {
+                    if self.session.open_text(&text, None).is_ok() {
+                        *loaded = true;
+                        self.start_viewer_walk();
+                        self.notice = Some(format!("{name} · version {version}"));
+                    }
+                    title = Some(name);
+                }
+                Some(Err(e)) => self.notice = Some(e),
+                None => {}
+            }
+        }
+        if let Some(t) = title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                "{t} · {}",
+                crate::PRODUCT_NAME
+            )));
+        }
+        let bar = Frame::new()
+            .fill(TOKENS.chrome_raised)
+            .inner_margin(Margin::symmetric(10, 6));
+        let loaded = self.viewer.as_ref().is_some_and(|(_, l)| *l);
+        let rooms = pw_topology::detect_rooms(self.session.document());
+        Panel::top("viewer-bar").frame(bar).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(crate::PRODUCT_NAME).family(theme::strong()));
+                if let Some(n) = &self.notice {
+                    ui.label(n);
+                }
+                ui.label(RichText::new("view only").color(TOKENS.ink_muted));
+            });
+            if loaded {
+                self.view3d.toolbar(ui, &rooms);
+            }
+        });
+        CentralPanel::no_frame().show(ui, |ui| {
+            if loaded {
+                self.view3d.show(ui, frame, &self.session, &rooms);
+            } else {
+                ui.centered_and_justified(|ui| {
+                    if self.cloud.shared.is_none() && self.notice.is_none() {
+                        ui.spinner();
+                    } else {
+                        ui.label(self.notice.clone().unwrap_or_default());
+                    }
+                });
+            }
+        });
     }
 
     /// Commands from the control channel. Design commands run as if from a menu (one undo step
@@ -255,6 +389,15 @@ impl PlanwrightApp {
                 self.view.request_fit();
             }
             Pending::Open => self.host.choose_open(),
+            Pending::Cloud(o) => match self.session.open_text(&o.text, None) {
+                Ok(_) => {
+                    self.session.mark_saved();
+                    self.editor = Editor::default();
+                    self.view.request_fit();
+                    self.notify(format!("Opened {} from the cloud", o.name));
+                }
+                Err(e) => self.editor.message = Some((false, e.to_string())),
+            },
         }
     }
 
@@ -463,6 +606,9 @@ impl PlanwrightApp {
                     self.layout = l;
                 }
             }
+            ui.menu_button("Cloud", |ui| {
+                self.cloud.menu(ui, &self.session);
+            });
             ui.menu_button("Assist", |ui| {
                 self.assist
                     .menu(ui, &mut self.session, &mut self.editor, self.host.as_mut());
@@ -485,7 +631,8 @@ impl PlanwrightApp {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let dirty = if self.session.is_dirty() { " ·  unsaved changes" } else { "" };
-                ui.label(RichText::new(format!("{}{dirty}", self.file_name())).color(TOKENS.ink_muted));
+                let name = self.cloud.caption().unwrap_or_else(|| self.file_name());
+                ui.label(RichText::new(format!("{name}{dirty}")).color(TOKENS.ink_muted));
             });
         });
     }
@@ -561,7 +708,7 @@ impl PlanwrightApp {
         let Some(what) = &self.confirm_discard else { return };
         let action = match what {
             Pending::New => "start a new design",
-            Pending::Open => "open another design",
+            Pending::Open | Pending::Cloud(_) => "open another design",
         };
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("discard")).show(ui.ctx(), |ui| {
@@ -603,7 +750,21 @@ impl PlanwrightApp {
 
 impl eframe::App for PlanwrightApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if self.viewer.is_some() {
+            self.viewer_ui(ui, frame);
+            return;
+        }
         self.control(&ui.ctx().clone());
+        self.cloud.windows(&ui.ctx().clone(), &self.session);
+        if std::mem::take(&mut self.cloud.just_saved) {
+            self.session.mark_saved();
+        }
+        if let Some(o) = self.cloud.opened.take() {
+            self.request(Pending::Cloud(o));
+        }
+        if let Some(m) = self.cloud.take_message() {
+            self.editor.message = Some(m);
+        }
         self.poll_files();
         self.shortcuts(ui);
         let bar = Frame::new()
@@ -739,6 +900,11 @@ impl eframe::App for PlanwrightApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.viewer.is_some() {
+            // A shared walkthrough leaves nothing behind in the client's browser.
+            return;
+        }
+        self.cloud.persist(storage);
         if let Ok(text) = self.session.document().to_json() {
             storage.set_string(AUTOSAVE, text);
             storage.set_string(AUTOSAVE_PATH, self.session.path().unwrap_or_default().to_owned());
