@@ -53,14 +53,15 @@ A design tool for **interior designers**, running in the browser (WebAssembly) a
 One design is one JSON document (`.planwright` file, `pw_doc::DesignDocument`). Plan, 3D, drawings, cut lists and quotes are all **derived**; never store derived data (wall polygons, room polygons, areas).
 
 ```text
-DesignDocument { schemaVersion: 4, units: "mm",
+DesignDocument { schemaVersion: 5, units: "mm",
   meta { gridSize 100, defaultWallThickness 200, defaultWallHeight 2700 },
   vertices: { id → Vertex { id, x, y } },
   walls:    { id → Wall { id, a, b, thickness 50..600, height 1000..6000 } },
   openings: { id → Opening { id, wallId, kind door|window, offset (a → centre), width, height,
                              sillHeight, hinge a|b, swing positive|negative } },
   roomLabels: { id → RoomLabel { id, x, y, name, floor? } }   (outlines and areas are derived)
-  items: { id → Item { id, type cabinet|worktop|furniture (+ its sizes and materials),
+  items: { id → Item { id, type cabinet|worktop|furniture (+ its sizes and materials;
+                      worktops: cutouts [{ kind sink|hob|other, x, y, width, depth }]),
                       mount: { on: "wall", wallId, side, offset (a → item start), elevation }
                            | { on: "floor", x, y, rotation } } },
   electrical: { id → ElectricalPoint { id, kind socket|doubleSocket|switch|cookerUnit|light|spotlight,
@@ -68,10 +69,14 @@ DesignDocument { schemaVersion: 4, units: "mm",
                       circuit, controls: [light ids] (switches only) } },
   materials: { id → MaterialDef { id, name, usedFor board|worktop|floor|furniture, color "#RRGGBB",
                       texture?: { image: data URL, size: [w, h] mm per tile }, grain? } },
-  production: { sheet [2440, 1220], kerf 4, trim 10, bandingAllowance 30,
+  production: { sheet [2440, 1220], kerf 4, trim 10, bandingAllowance 30, offcutMin [300, 100],
+                sheets [{ material, thickness?, size }]  (boards sold in another size),
                 prices { currency "KES", boards [{ material, thickness, perSheet }], banding / worktops
-                         [{ material, perMetre }], hardware { hinge, runnerPair, handle, shelfPin },
-                         labour { perCabinet, perSheet }, markupPercent, vatPercent } }   (schema 4)
+                         [{ material, perMetre, label? }], hardware { hinge, runnerPair, handle, shelfPin },
+                         labour { perCabinet, perSheet }, worktopCutout, worktopJoint,
+                         markupPercent, vatPercent },
+                quote { client, reference, validDays 30, discountPercent, depositPercent, terms } }
+                (schema 4 added prices, schema 5 board sizes, offcuts, labels, cut-outs and quote terms)
 }   (built-in materials live in code; the document only stores the user's own)
 ```
 
@@ -88,11 +93,11 @@ IDs: a prefix and a number (`v12`, `w7`, `o3`, `r2`), from `pw_doc::next_id`, re
 7. `sillHeight + height ≤ wall.height`; doors have `sillHeight = 0`.
 8. Walls never cross mid-span: a crossing becomes a shared vertex.
 9. All coordinates and lengths are integers.
-10. Items: sizes in range, materials exist, wall items fit on the wall `[0, length]`, stay below its height and never cover an opening.
+10. Items: sizes in range, materials exist, wall items fit on the wall `[0, length]`, stay below its height and never cover an opening. Worktop cut-outs (at most 6) are 20–1500 mm and leave 40 mm of worktop on every side and between each other.
 11. Electrical points: the wall exists and the point fits on it; ceiling points are not checked against rooms.
 12. Material ids are unique and colours parse.
 13. A switch only controls lights that exist.
-14. Production settings in range: sheet 300–6000 mm, kerf 0–10, trim 0–50, banding allowance 0–200; prices ≥ 0 and whole currency units; markup and VAT 0–100 %; a three-letter currency; one price per board and thickness.
+14. Production settings in range: sheet 300–6000 mm, kerf 0–10, trim 0–50, banding allowance 0–200; prices ≥ 0 and whole currency units; markup, VAT, discount and deposit 0–100 %; a three-letter currency; one price per board and thickness; one sheet size per board; offcuts kept from 50–3000 mm; a quote holds 0–365 days; short texts at most 80 characters, terms at most 1000.
 
 After the invariants, `Session::execute` also refuses **clashes**: an item overlapping a wall or another item at the same height (`pw_topology::placement::clashes`). Two pieces of loose furniture may overlap.
 

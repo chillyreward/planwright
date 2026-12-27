@@ -16,13 +16,14 @@ pub mod texture;
 pub use ids::next_id;
 pub use invariants::{Violation, check, repair};
 pub use items::{
-    BUILTIN_MATERIALS, Cabinet, CabinetKind, ElectricalKind, ElectricalMount, ElectricalPoint, Furniture,
-    FurnitureKind, Item, ItemKind, MaterialDef, MaterialUse, Mount, Worktop, parse_color,
+    BUILTIN_MATERIALS, Cabinet, CabinetKind, Cutout, CutoutKind, ElectricalKind, ElectricalMount,
+    ElectricalPoint, Furniture, FurnitureKind, Item, ItemKind, MaterialDef, MaterialUse, Mount, Worktop,
+    parse_color,
 };
 use serde::{Deserialize, Serialize};
 
 /// The schema version this build writes. Older documents are migrated on load; newer ones are refused.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Allowed ranges, shared by the commands and the invariant check.
 pub const WALL_THICKNESS: std::ops::RangeInclusive<Mm> = 50..=600;
@@ -208,6 +209,9 @@ impl DesignDocument {
         if version <= 3 {
             migrate_v3_to_v4(&mut v);
         }
+        if version <= 4 {
+            migrate_v4_to_v5(&mut v);
+        }
         serde_json::from_value(v).map_err(|e| DocError::Read(e.to_string()))
     }
 
@@ -242,6 +246,14 @@ fn migrate_v1_to_v2(v: &mut serde_json::Value) {
 fn migrate_v3_to_v4(v: &mut serde_json::Value) {
     if let Some(o) = v.as_object_mut() {
         o.insert("schemaVersion".into(), serde_json::json!(4));
+    }
+}
+
+/// Schema 5 added per-board sheet sizes, offcuts, quote terms, banding and worktop labels,
+/// cut-out and joint prices, and worktop cut-outs. All are optional with defaults.
+fn migrate_v4_to_v5(v: &mut serde_json::Value) {
+    if let Some(o) = v.as_object_mut() {
+        o.insert("schemaVersion".into(), serde_json::json!(5));
     }
 }
 

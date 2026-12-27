@@ -2,7 +2,7 @@
 //! parts or turns grained ones, every layout can be cut with straight saw cuts, and a quote
 //! reproduces by hand.
 
-use pw_doc::production::{BoardPrice, MaterialPrice};
+use pw_doc::production::{BoardPrice, MaterialPrice, SheetSize};
 use pw_doc::{Cabinet, CabinetKind, DesignDocument, Item, ItemKind, Mount, Side, Vertex, Wall, Worktop};
 
 use super::*;
@@ -251,6 +251,7 @@ fn a_quote_reproduces_by_hand() {
                 depth: 600,
                 thickness: 38,
                 material: "oak-block".into(),
+                cutouts: Vec::new(),
             }),
             mount: Mount::Wall {
                 wall_id: "w1".into(),
@@ -274,10 +275,12 @@ fn a_quote_reproduces_by_hand() {
     pr.banding.push(MaterialPrice {
         material: "white-melamine".into(),
         per_metre: 45,
+        label: None,
     });
     pr.worktops.push(MaterialPrice {
         material: "oak-block".into(),
         per_metre: 9000,
+        label: None,
     });
     pr.hardware.hinge = Some(350);
     pr.hardware.handle = Some(400);
@@ -317,4 +320,167 @@ fn a_quote_reproduces_by_hand() {
     assert_eq!(q.missing, vec!["Cutting and edging".to_owned()]);
     let csv = quote_csv(&q);
     assert!(csv.contains(&format!("Total,,,,{}", q.total)));
+}
+
+#[test]
+fn each_board_is_laid_out_on_its_own_sheet_size() {
+    let mut d = kitchen(&[
+        (CabinetKind::Tall, 600, "oak-veneer"),
+        (CabinetKind::Base, 600, "white-melamine"),
+    ]);
+    d.production.sheets.push(SheetSize {
+        material: "oak-veneer".into(),
+        thickness: None,
+        size: [2800, 2070],
+    });
+    let list = cut_list(&d);
+    let (sheets, unplaced) = nest(&list, &d.production);
+    assert!(unplaced.is_empty(), "{unplaced:?}");
+    for s in &sheets {
+        let want = if s.material == "oak-veneer" {
+            [2800, 2070]
+        } else {
+            [2440, 1220]
+        };
+        assert_eq!(s.size, want, "{} {}", s.material, s.thickness);
+        for p in &s.placements {
+            assert!(p.x + p.w <= s.size[0] - d.production.trim && p.y + p.h <= s.size[1] - d.production.trim);
+        }
+    }
+    let b = bom(&d, &list, &sheets);
+    assert!(
+        b.lines
+            .iter()
+            .any(|l| l.description.contains("2800 × 2070 mm sheets"))
+    );
+}
+
+#[test]
+fn offcuts_are_free_of_parts_inside_the_sheet_and_big_enough() {
+    let d = kitchen(&[
+        (CabinetKind::Base, 600, "white-melamine"),
+        (CabinetKind::Base, 400, "white-melamine"),
+        (CabinetKind::Wall, 600, "white-melamine"),
+    ]);
+    let (sheets, _) = nest(&cut_list(&d), &d.production);
+    let [ml, mw] = d.production.offcut_min;
+    let kerf = d.production.kerf;
+    let mut found = 0;
+    for s in &sheets {
+        for o in &s.offcuts {
+            found += 1;
+            assert!(o.w.max(o.h) >= ml.max(mw) && o.w.min(o.h) >= ml.min(mw), "{o:?}");
+            assert!(
+                o.x >= 0 && o.y >= 0 && o.x + o.w <= s.size[0] && o.y + o.h <= s.size[1],
+                "{o:?}"
+            );
+            for p in &s.placements {
+                // Clear of every part and of the saw cut around it.
+                let apart = o.x >= p.x + p.w + kerf
+                    || p.x >= o.x + o.w
+                    || o.y >= p.y + p.h + kerf
+                    || p.y >= o.y + o.h;
+                assert!(apart, "offcut {o:?} runs into part {p:?}");
+            }
+        }
+        for (i, a) in s.offcuts.iter().enumerate() {
+            for b in s.offcuts.iter().skip(i + 1) {
+                let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+    assert!(found > 0, "a part-used sheet leaves at least one offcut");
+}
+
+#[test]
+fn discount_deposit_cut_outs_and_joints_work_out_by_hand() {
+    let mut d = kitchen(&[(CabinetKind::Base, 600, "white-melamine")]);
+    for (id, offset, length, cutouts) in [
+        (
+            "t1",
+            0,
+            1200,
+            vec![pw_doc::Cutout {
+                kind: pw_doc::CutoutKind::Sink,
+                x: 200,
+                y: 80,
+                width: 760,
+                depth: 440,
+            }],
+        ),
+        ("t2", 1200, 800, vec![]),
+        ("t3", 4000, 600, vec![]),
+    ] {
+        d.items.insert(
+            id.into(),
+            Item {
+                id: id.into(),
+                kind: ItemKind::Worktop(Worktop {
+                    length,
+                    depth: 600,
+                    thickness: 38,
+                    material: "oak-block".into(),
+                    cutouts,
+                }),
+                mount: Mount::Wall {
+                    wall_id: "w1".into(),
+                    side: Side::Positive,
+                    offset,
+                    elevation: 870,
+                },
+            },
+        );
+    }
+    assert!(pw_doc::check(&d).is_empty(), "{:?}", pw_doc::check(&d));
+    // t1 and t2 meet end to end; t3 stands alone.
+    assert_eq!(worktop_joints(&d), 1);
+    let pr = &mut d.production.prices;
+    pr.worktops.push(MaterialPrice {
+        material: "oak-block".into(),
+        per_metre: 9000,
+        label: Some("38 mm, square edge".into()),
+    });
+    pr.worktop_cutout = Some(1500);
+    pr.worktop_joint = Some(2000);
+    pr.markup_percent = 10;
+    pr.vat_percent = 16;
+    d.production.quote.discount_percent = 5;
+    d.production.quote.deposit_percent = 60;
+    let list = cut_list(&d);
+    let (sheets, _) = nest(&list, &d.production);
+    let b = bom(&d, &list, &sheets);
+    assert!(
+        b.lines
+            .iter()
+            .any(|l| l.description == "Worktop, Oak block, 38 mm, square edge")
+    );
+    let q = quote(&d, &b, sheets.len());
+    let tops = 260 * 9000 / 100;
+    assert!(
+        q.lines
+            .iter()
+            .any(|l| l.description.starts_with("Worktop cut-outs") && l.amount == Some(1500))
+    );
+    assert!(
+        q.lines
+            .iter()
+            .any(|l| l.description == "Worktop joints" && l.amount == Some(2000))
+    );
+    assert!(q.lines.iter().any(|l| l.amount == Some(tops)));
+    let half_up = |v: i64, pct: i64| (v * pct * 2 + 100) / 200;
+    let markup = half_up(q.subtotal, 10);
+    let discount = half_up(q.subtotal + markup, 5);
+    let vat = half_up(q.subtotal + markup - discount, 16);
+    let total = q.subtotal + markup - discount + vat;
+    assert_eq!(
+        (q.markup, q.discount, q.vat, q.total),
+        (markup, discount, vat, total)
+    );
+    assert_eq!(q.deposit, half_up(total, 60));
+    let csv = quote_csv(&q);
+    assert!(
+        csv.contains(&format!("Discount 5 %,,,,-{discount}"))
+            && csv.contains(&format!("Deposit 60 %,,,,{}", q.deposit))
+    );
 }

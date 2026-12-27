@@ -132,6 +132,18 @@ pub fn quote_csv(q: &Quote) -> String {
             q.markup.to_string(),
         ],
     );
+    if q.discount_percent > 0 {
+        line(
+            &mut out,
+            &[
+                format!("Discount {} %", q.discount_percent),
+                blank(),
+                blank(),
+                blank(),
+                format!("-{}", q.discount),
+            ],
+        );
+    }
     line(
         &mut out,
         &[
@@ -146,5 +158,17 @@ pub fn quote_csv(q: &Quote) -> String {
         &mut out,
         &["Total".into(), blank(), blank(), blank(), q.total.to_string()],
     );
+    if q.deposit_percent > 0 {
+        line(
+            &mut out,
+            &[
+                format!("Deposit {} %", q.deposit_percent),
+                blank(),
+                blank(),
+                blank(),
+                q.deposit.to_string(),
+            ],
+        );
+    }
     out
 }

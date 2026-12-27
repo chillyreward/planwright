@@ -206,6 +206,7 @@ pub fn item_add(s: &mut Session, p: &Value) -> R {
             depth: 600,
             thickness: 38,
             material: "white-quartz".into(),
+            cutouts: Vec::new(),
         }),
         Kind::Furniture(f) => {
             let (w, d, h) = f.standard_size();
@@ -672,6 +673,7 @@ pub fn worktop_fit(s: &mut Session, p: &Value) -> R {
                     depth,
                     thickness,
                     material: mat.clone(),
+                    cutouts: Vec::new(),
                 }),
                 mount: Mount::Wall {
                     wall_id: wall.clone(),
@@ -897,4 +899,86 @@ pub fn room_set_floor(s: &mut Session, p: &Value) -> R {
         (None, None) => {}
     }
     Ok(json!({ "room": room.key, "floor": mat }))
+}
+
+fn worktop_mut<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut pw_doc::Worktop, CmdError> {
+    match s.doc_mut().items.get_mut(id).map(|i| &mut i.kind) {
+        Some(ItemKind::Worktop(w)) => Ok(w),
+        Some(_) => refuse(format!("{id} is not a worktop")),
+        None => refuse(format!("there is no item {id}")),
+    }
+}
+
+fn cutout_kind(p: &Value, default: pw_doc::CutoutKind) -> Result<pw_doc::CutoutKind, CmdError> {
+    match params::opt_str(p, "kind") {
+        None => Ok(default),
+        Some(k) => pw_doc::CutoutKind::ALL
+            .into_iter()
+            .find(|c| c.id() == k)
+            .ok_or_else(|| CmdError::Refused(format!("`kind` is sink, hob or other, not {k}"))),
+    }
+}
+
+fn cutouts_value(w: &pw_doc::Worktop) -> Value {
+    json!(
+        w.cutouts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| json!({
+                "index": i, "kind": c.kind.id(), "x": c.x, "y": c.y, "width": c.width, "depth": c.depth,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// `worktop.addCutout`: a sink, hob or other hole. Sizes come from the appliance's own template;
+/// without `x`, the hole is centred along the worktop; without `y`, centred front to back.
+pub fn worktop_add_cutout(s: &mut Session, p: &Value) -> R {
+    let id = params::str(p, "item")?.to_owned();
+    let kind = cutout_kind(p, pw_doc::CutoutKind::Sink)?;
+    let width = params::mm(p, "width")?;
+    let depth = params::mm(p, "depth")?;
+    let x = params::opt_mm(p, "x")?;
+    let y = params::opt_mm(p, "y")?;
+    let w = worktop_mut(s, &id)?;
+    let c = pw_doc::Cutout {
+        kind,
+        x: x.unwrap_or((w.length - width) / 2),
+        y: y.unwrap_or((w.depth - depth) / 2),
+        width,
+        depth,
+    };
+    w.cutouts.push(c);
+    Ok(json!({ "item": id, "index": w.cutouts.len() - 1, "cutouts": cutouts_value(w) }))
+}
+
+/// `worktop.updateCutout`: moves or resizes one cut-out.
+pub fn worktop_update_cutout(s: &mut Session, p: &Value) -> R {
+    let id = params::str(p, "item")?.to_owned();
+    let index = params::mm(p, "index")?;
+    let (x, y) = (params::opt_mm(p, "x")?, params::opt_mm(p, "y")?);
+    let (width, depth) = (params::opt_mm(p, "width")?, params::opt_mm(p, "depth")?);
+    let w = worktop_mut(s, &id)?;
+    let n = w.cutouts.len();
+    let Some(c) = usize::try_from(index).ok().and_then(|i| w.cutouts.get_mut(i)) else {
+        return refuse(format!("{id} has {n} cut-outs; there is no number {index}"));
+    };
+    c.kind = cutout_kind(p, c.kind)?;
+    c.x = x.unwrap_or(c.x);
+    c.y = y.unwrap_or(c.y);
+    c.width = width.unwrap_or(c.width);
+    c.depth = depth.unwrap_or(c.depth);
+    Ok(json!({ "item": id, "cutouts": cutouts_value(w) }))
+}
+
+pub fn worktop_delete_cutout(s: &mut Session, p: &Value) -> R {
+    let id = params::str(p, "item")?.to_owned();
+    let index = params::mm(p, "index")?;
+    let w = worktop_mut(s, &id)?;
+    let n = w.cutouts.len();
+    let Some(i) = usize::try_from(index).ok().filter(|i| *i < n) else {
+        return refuse(format!("{id} has {n} cut-outs; there is no number {index}"));
+    };
+    w.cutouts.remove(i);
+    Ok(json!({ "item": id, "cutouts": cutouts_value(w) }))
 }

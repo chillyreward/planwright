@@ -2,8 +2,9 @@
 //!
 //! Quantities are whole numbers: sheets and pieces as counted, metres in whole centimetres
 //! (rounded up, so there is always enough). Each line's amount is its quantity times its unit
-//! price, rounded half up to a whole currency unit; markup is a percentage of the subtotal and VAT
-//! a percentage of subtotal plus markup, each rounded the same way. That is all, so a quote can
+//! price, rounded half up to a whole currency unit; markup is a percentage of the subtotal, a
+//! discount a percentage of subtotal plus markup, VAT a percentage of what is left, and a deposit a
+//! percentage of the total, each rounded the same way. That is all, so a quote can
 //! be checked on paper.
 
 use std::collections::BTreeMap;
@@ -18,6 +19,8 @@ pub enum BomKind {
     Board,
     Banding,
     Worktop,
+    /// Cut-outs and joints in worktops (work, priced per piece).
+    WorktopWork,
     Hardware,
 }
 
@@ -50,6 +53,27 @@ pub struct Bom {
     pub hardware: HardwareCount,
 }
 
+/// Places where two worktops meet (end to end or at a corner), each needing a joint. Worktops
+/// whose outlines touch or overlap within 3 mm count once per pair.
+pub fn worktop_joints(doc: &DesignDocument) -> usize {
+    let tops: Vec<[pw_geom::Vec2; 4]> = doc
+        .items
+        .values()
+        .filter(|it| matches!(it.kind, ItemKind::Worktop(_)))
+        .filter_map(|it| pw_topology::placement::item_frame(doc, it))
+        .map(|f| f.footprint())
+        .collect();
+    let mut n = 0;
+    for (i, a) in tops.iter().enumerate() {
+        for b in tops.iter().skip(i + 1) {
+            if pw_topology::placement::convex_overlap(a, b, -3.0) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// mm to centimetres, rounded up.
 fn cm_up(mm: Mm) -> i64 {
     (mm + 9).div_euclid(10)
@@ -63,10 +87,10 @@ pub fn bom(doc: &DesignDocument, list: &CutList, sheets: &[SheetLayout]) -> Bom 
         lines.push(BomLine {
             kind: BomKind::Board,
             key: format!("{}@{}", g.material, g.thickness),
-            description: format!(
-                "{} {} mm, {} × {} mm sheets",
-                g.material_name, g.thickness, doc.production.sheet[0], doc.production.sheet[1]
-            ),
+            description: {
+                let [l, w] = doc.production.sheet_for(&g.material, g.thickness);
+                format!("{} {} mm, {l} × {w} mm sheets", g.material_name, g.thickness)
+            },
             qty: n,
             hundredths: false,
             unit: "sheets",
@@ -83,11 +107,15 @@ pub fn bom(doc: &DesignDocument, list: &CutList, sheets: &[SheetLayout]) -> Bom 
             e.0 += mm;
         }
     }
+    let prices = &doc.production.prices;
     for (m, (mm, name)) in banding {
         lines.push(BomLine {
             kind: BomKind::Banding,
             key: m.to_owned(),
-            description: format!("Edge banding to match {name}"),
+            description: match prices.banding_label(m) {
+                Some(label) => format!("Edge banding, {label}, for {name}"),
+                None => format!("Edge banding to match {name}"),
+            },
             qty: cm_up(mm),
             hundredths: true,
             unit: "m",
@@ -95,20 +123,41 @@ pub fn bom(doc: &DesignDocument, list: &CutList, sheets: &[SheetLayout]) -> Bom 
     }
     // Worktops by material, by length.
     let mut tops: BTreeMap<String, Mm> = BTreeMap::new();
+    let mut cutouts = 0usize;
     for it in doc.items.values() {
         if let ItemKind::Worktop(w) = &it.kind {
             *tops.entry(w.material.clone()).or_default() += w.length;
+            cutouts += w.cutouts.len();
         }
     }
     for (m, mm) in tops {
+        let name = doc.material_name(&m).unwrap_or_else(|| m.clone());
         lines.push(BomLine {
             kind: BomKind::Worktop,
-            description: format!("Worktop, {}", doc.material_name(&m).unwrap_or_else(|| m.clone())),
+            description: match prices.worktop_label(&m) {
+                Some(label) => format!("Worktop, {name}, {label}"),
+                None => format!("Worktop, {name}"),
+            },
             key: m,
             qty: cm_up(mm),
             hundredths: true,
             unit: "m",
         });
+    }
+    for (key, description, n) in [
+        ("cutout", "Worktop cut-outs (sink, hob)", cutouts),
+        ("joint", "Worktop joints", worktop_joints(doc)),
+    ] {
+        if n > 0 {
+            lines.push(BomLine {
+                kind: BomKind::WorktopWork,
+                key: key.into(),
+                description: description.into(),
+                qty: n as i64,
+                hundredths: false,
+                unit: "pcs",
+            });
+        }
     }
     let h = crate::hardware(doc);
     for (key, description, n, unit) in [
@@ -153,11 +202,18 @@ pub struct Quote {
     pub subtotal: i64,
     pub markup_percent: i64,
     pub markup: i64,
+    pub discount_percent: i64,
+    /// Taken off subtotal plus markup, before VAT.
+    pub discount: i64,
     pub vat_percent: i64,
     pub vat: i64,
     pub total: i64,
+    pub deposit_percent: i64,
+    /// Asked for before work starts (a share of the total).
+    pub deposit: i64,
     /// Lines with no price in the list: the total leaves them out.
     pub missing: Vec<String>,
+    pub terms: pw_doc::production::QuoteTerms,
 }
 
 /// `a × b / divisor`, rounded half up (all values are non-negative).
@@ -197,6 +253,10 @@ pub fn quote(doc: &DesignDocument, bom: &Bom, sheets: usize) -> Quote {
                 .and_then(|(m, t)| pr.board(m, t.parse().ok()?)),
             BomKind::Banding => pr.banding_for(&l.key),
             BomKind::Worktop => pr.worktop(&l.key),
+            BomKind::WorktopWork => match l.key.as_str() {
+                "cutout" => pr.worktop_cutout,
+                _ => pr.worktop_joint,
+            },
             BomKind::Hardware => match l.key.as_str() {
                 "hinge" => pr.hardware.hinge,
                 "runnerPair" => pr.hardware.runner_pair,
@@ -225,18 +285,27 @@ pub fn quote(doc: &DesignDocument, bom: &Bom, sheets: usize) -> Quote {
         );
     }
     let subtotal: i64 = lines.iter().filter_map(|l| l.amount).sum();
+    let terms = doc.production.quote.clone();
     let markup = mul_round(subtotal, pr.markup_percent, 100);
-    let vat = mul_round(subtotal + markup, pr.vat_percent, 100);
+    let discount = mul_round(subtotal + markup, terms.discount_percent, 100);
+    let taxable = subtotal + markup - discount;
+    let vat = mul_round(taxable, pr.vat_percent, 100);
+    let total = taxable + vat;
     Quote {
         currency: pr.currency.clone(),
         lines,
         subtotal,
         markup_percent: pr.markup_percent,
         markup,
+        discount_percent: terms.discount_percent,
+        discount,
         vat_percent: pr.vat_percent,
         vat,
-        total: subtotal + markup + vat,
+        total,
+        deposit_percent: terms.deposit_percent,
+        deposit: mul_round(total, terms.deposit_percent, 100),
         missing,
+        terms,
     }
 }
 

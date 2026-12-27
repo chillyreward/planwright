@@ -17,8 +17,8 @@ mod nest;
 mod quote;
 
 pub use csv::{bom_csv, cut_list_csv, quote_csv};
-pub use nest::{Placement, SheetLayout, Unplaced, nest};
-pub use quote::{Bom, BomKind, BomLine, Quote, QuoteLine, bom, quote};
+pub use nest::{Offcut, Placement, SheetLayout, Unplaced, nest};
+pub use quote::{Bom, BomKind, BomLine, Quote, QuoteLine, bom, quote, worktop_joints};
 
 use std::collections::BTreeMap;
 

@@ -10,6 +10,7 @@ publish.workspace = true
 pw-geom = { workspace = true }
 pw-doc = { workspace = true }
 pw-parametric = { workspace = true }
+pw-topology = { workspace = true }
 serde = { workspace = true }
 
 [lints]

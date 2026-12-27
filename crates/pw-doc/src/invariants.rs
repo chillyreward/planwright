@@ -395,6 +395,47 @@ fn check_items(doc: &DesignDocument, out: &mut Vec<Violation>) {
                 in_range(out, 10, id, "length", w.length, &limits::WORKTOP_LENGTH);
                 in_range(out, 10, id, "depth", w.depth, &limits::WORKTOP_DEPTH);
                 in_range(out, 10, id, "thickness", w.thickness, &limits::WORKTOP_THICKNESS);
+                if w.cutouts.len() > limits::CUTOUTS {
+                    out.push(v(10, id, format!("{id}: at most {} cut-outs", limits::CUTOUTS)));
+                }
+                let e = limits::CUTOUT_EDGE;
+                for (k, c) in w.cutouts.iter().enumerate() {
+                    let n = k + 1;
+                    if !limits::CUTOUT_SIZE.contains(&c.width) || !limits::CUTOUT_SIZE.contains(&c.depth) {
+                        out.push(v(
+                            10,
+                            id,
+                            format!(
+                                "{id}: cut-out {n} is {}–{} mm on each side",
+                                limits::CUTOUT_SIZE.start(),
+                                limits::CUTOUT_SIZE.end()
+                            ),
+                        ));
+                    } else if c.x < e
+                        || c.y < e
+                        || c.x + c.width > w.length - e
+                        || c.y + c.depth > w.depth - e
+                    {
+                        out.push(v(
+                            10,
+                            id,
+                            format!("{id}: cut-out {n} needs {e} mm of worktop on every side"),
+                        ));
+                    }
+                    for (j, o) in w.cutouts.iter().enumerate().skip(k + 1) {
+                        let apart = c.x + c.width + e <= o.x
+                            || o.x + o.width + e <= c.x
+                            || c.y + c.depth + e <= o.y
+                            || o.y + o.depth + e <= c.y;
+                        if !apart {
+                            out.push(v(
+                                10,
+                                id,
+                                format!("{id}: cut-outs {n} and {} are less than {e} mm apart", j + 1),
+                            ));
+                        }
+                    }
+                }
             }
             ItemKind::Furniture(f) => {
                 for (what, val) in [("width", f.width), ("depth", f.depth), ("height", f.height)] {
@@ -578,6 +619,11 @@ pub fn repair(doc: &mut DesignDocument) -> Vec<String> {
             doc.production.prices = prices;
             if !crate::production::problems(&doc.production).is_empty() {
                 doc.production.prices = Default::default();
+            }
+        } else if first.rule == 10 && first.message.contains("cut-out") {
+            // A cut-out that does not fit: drop the cut-outs, keep the worktop.
+            if let Some(crate::ItemKind::Worktop(w)) = doc.items.get_mut(id).map(|i| &mut i.kind) {
+                w.cutouts.clear();
             }
         } else if first.rule == 9
             && doc.walls.contains_key(id)

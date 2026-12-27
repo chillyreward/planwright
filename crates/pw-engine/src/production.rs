@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use pw_cutlist::{CutList, SheetLayout};
-use pw_doc::production::{BoardPrice, MaterialPrice, PriceList};
+use pw_doc::production::{BoardPrice, MaterialPrice, PriceList, SheetSize};
 use pw_drawings::{Column, Ink, Shape, Sheet, Table, TableRow};
 use pw_geom::{Vec2, format_mm};
 
@@ -67,13 +67,81 @@ pub fn production_set(s: &mut Session, p: &Value) -> R {
     if let Some(v) = int(p, "bandingAllowance")? {
         prod.banding_allowance = v;
     }
-    s.doc_mut().production.sheet = prod.sheet;
-    s.doc_mut().production.kerf = prod.kerf;
-    s.doc_mut().production.trim = prod.trim;
-    s.doc_mut().production.banding_allowance = prod.banding_allowance;
-    Ok(
-        json!({ "sheet": prod.sheet, "kerf": prod.kerf, "trim": prod.trim, "bandingAllowance": prod.banding_allowance }),
-    )
+    if let Some(a) = p.get("offcutMin").and_then(Value::as_array) {
+        let (Some(l), Some(w)) = (
+            a.first().and_then(Value::as_i64),
+            a.get(1).and_then(Value::as_i64),
+        ) else {
+            return refuse("`offcutMin` is [length, width] in mm");
+        };
+        prod.offcut_min = [l.max(w), l.min(w)];
+    }
+    // Board sizes: upserted by material and thickness; `size: null` removes one.
+    if let Some(list) = p.get("sheets").and_then(Value::as_array) {
+        for b in list {
+            let material = params::str(b, "material")?.to_owned();
+            if s.document().material_name(&material).is_none() {
+                return refuse(format!("there is no material {material}"));
+            }
+            let thickness = int(b, "thickness")?;
+            prod.sheets
+                .retain(|x| !(x.material == material && x.thickness == thickness));
+            match b.get("size") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(a)) => {
+                    let (Some(l), Some(w)) = (
+                        a.first().and_then(Value::as_i64),
+                        a.get(1).and_then(Value::as_i64),
+                    ) else {
+                        return refuse("a board's `size` is [length, width] in mm");
+                    };
+                    prod.sheets.push(SheetSize {
+                        material,
+                        thickness,
+                        size: [l.max(w), l.min(w)],
+                    });
+                }
+                Some(_) => return refuse("a board's `size` is [length, width] in mm"),
+            }
+        }
+        prod.sheets
+            .sort_by(|a, b| (&a.material, a.thickness).cmp(&(&b.material, b.thickness)));
+    }
+    let terms = s.document().production.quote.clone();
+    let prices = s.document().production.prices.clone();
+    prod.quote = terms;
+    prod.prices = prices;
+    s.doc_mut().production = prod.clone();
+    Ok(json!({
+        "sheet": prod.sheet, "kerf": prod.kerf, "trim": prod.trim, "bandingAllowance": prod.banding_allowance,
+        "offcutMin": prod.offcut_min,
+        "sheets": prod.sheets.iter().map(|x| json!({ "material": x.material, "thickness": x.thickness, "size": x.size })).collect::<Vec<_>>(),
+    }))
+}
+
+/// `quote.setTerms`: the words around the prices.
+pub fn quote_set_terms(s: &mut Session, p: &Value) -> R {
+    let mut t = s.document().production.quote.clone();
+    for (key, slot) in [
+        ("client", &mut t.client),
+        ("reference", &mut t.reference),
+        ("terms", &mut t.terms),
+    ] {
+        if let Some(v) = params::opt_str(p, key) {
+            *slot = v.trim().to_owned();
+        }
+    }
+    if let Some(v) = int(p, "validDays")? {
+        t.valid_days = v;
+    }
+    if let Some(v) = int(p, "discountPercent")? {
+        t.discount_percent = v;
+    }
+    if let Some(v) = int(p, "depositPercent")? {
+        t.deposit_percent = v;
+    }
+    s.doc_mut().production.quote = t.clone();
+    serde_json::to_value(&t).map_err(|e| CmdError::Refused(e.to_string()))
 }
 
 /// `price.set`: changes some prices. Material prices are upserted; a price of null removes one.
@@ -101,11 +169,26 @@ pub fn price_set(s: &mut Session, p: &Value) -> R {
         if let Some(arr) = p.get(key).and_then(Value::as_array) {
             for b in arr {
                 let material = params::str(b, "material")?.to_owned();
+                // A label alone keeps the price; a price alone keeps the label.
+                let old = list.iter().find(|x| x.material == material).cloned();
+                let label = match b.get("label") {
+                    None => old.as_ref().and_then(|o| o.label.clone()),
+                    Some(Value::Null) => None,
+                    Some(Value::String(t)) if t.trim().is_empty() => None,
+                    Some(Value::String(t)) => Some(t.trim().to_owned()),
+                    Some(_) => return refuse("`label` is text"),
+                };
+                let price = if b.get("perMetre").is_some() {
+                    int(b, "perMetre")?
+                } else {
+                    old.as_ref().map(|o| o.per_metre)
+                };
                 list.retain(|x| x.material != material);
-                if let Some(v) = int(b, "perMetre")? {
+                if let Some(v) = price {
                     list.push(MaterialPrice {
                         material,
                         per_metre: v,
+                        label,
                     });
                 }
             }
@@ -127,6 +210,8 @@ pub fn price_set(s: &mut Session, p: &Value) -> R {
         set(&mut pr.labour.per_cabinet, l, "perCabinet")?;
         set(&mut pr.labour.per_sheet, l, "perSheet")?;
     }
+    set(&mut pr.worktop_cutout, p, "worktopCutout")?;
+    set(&mut pr.worktop_joint, p, "worktopJoint")?;
     if let Some(v) = int(p, "markupPercent")? {
         pr.markup_percent = v;
     }
@@ -190,10 +275,23 @@ pub fn cutlist_get(s: &mut Session, _: &Value) -> R {
             })
         })
         .collect();
+    let layouts: Vec<Value> = pd
+        .sheets
+        .iter()
+        .map(|x| {
+            json!({
+                "group": x.group, "material": x.material, "thickness": x.thickness, "size": x.size,
+                "used": (x.used() * 1000.0).round() / 1000.0,
+                "parts": x.placements.iter().map(|p| json!({ "mark": format!("P{}", p.row + 1), "x": p.x, "y": p.y, "w": p.w, "h": p.h, "rotated": p.rotated })).collect::<Vec<_>>(),
+                "offcuts": x.offcuts.iter().map(|o| json!({ "x": o.x, "y": o.y, "w": o.w, "h": o.h })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     Ok(json!({
         "groups": groups,
         "parts": pd.list.parts(),
         "sheets": pd.sheets.len(),
+        "layouts": layouts,
         "unplaced": pd.unplaced.iter().map(|u| json!({ "group": u.group, "row": u.row, "qty": u.qty, "why": u.why })).collect::<Vec<_>>(),
     }))
 }
@@ -205,7 +303,10 @@ pub fn quote_get(s: &mut Session, _: &Value) -> R {
         "currency": q.currency,
         "lines": q.lines.iter().map(|l| json!({ "item": l.description, "qty": l.qty, "unit": l.unit, "unitPrice": l.unit_price, "amount": l.amount })).collect::<Vec<_>>(),
         "subtotal": q.subtotal, "markupPercent": q.markup_percent, "markup": q.markup,
-        "vatPercent": q.vat_percent, "vat": q.vat, "total": q.total, "missingPrices": q.missing,
+        "discountPercent": q.discount_percent, "discount": q.discount,
+        "vatPercent": q.vat_percent, "vat": q.vat, "total": q.total,
+        "depositPercent": q.deposit_percent, "deposit": q.deposit, "missingPrices": q.missing,
+        "terms": q.terms,
     }))
 }
 
@@ -283,6 +384,25 @@ pub fn layout_shapes(list: &CutList, s: &SheetLayout) -> Vec<Shape> {
                 mono: true,
             });
         }
+    }
+    // Offcuts worth keeping: dashed, with their size.
+    for o in &s.offcuts {
+        let (x0, y0, x1, y1) = (o.x as f64, o.y as f64, (o.x + o.w) as f64, (o.y + o.h) as f64);
+        out.push(Shape::Polyline {
+            pts: rect(x0, y0, x1, y1),
+            closed: true,
+            dashed: true,
+            ink: Ink::Dimension,
+        });
+        let tall = o.h > o.w;
+        out.push(Shape::Text {
+            at: Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+            text: format!("offcut {}×{}", o.w, o.h),
+            size: (o.w.min(o.h) as f64 * 0.18).clamp(24.0, 55.0),
+            angle: if tall { -std::f64::consts::FRAC_PI_2 } else { 0.0 },
+            ink: Ink::Dimension,
+            mono: true,
+        });
     }
     // The grain runs along the sheet's length: an arrow under the sheet says so.
     out.push(Shape::Line {
@@ -406,8 +526,17 @@ pub fn production_sheets(doc: &pw_doc::DesignDocument) -> Vec<Sheet> {
             notes: vec![
                 format!(
                     "Sheet {} × {} mm, trimmed {} mm each edge.",
-                    prod.sheet[0], prod.sheet[1], prod.trim
+                    s.size[0], s.size[1], prod.trim
                 ),
+                if s.offcuts.is_empty() {
+                    "No offcut big enough to keep.".to_owned()
+                } else {
+                    format!(
+                        "Keep {} offcut{} (dashed).",
+                        s.offcuts.len(),
+                        if s.offcuts.len() == 1 { "" } else { "s" }
+                    )
+                },
                 format!("Saw kerf {} mm between parts.", prod.kerf),
                 "Every cut runs edge to edge (panel saw).".into(),
                 if g.grain {
@@ -481,6 +610,15 @@ pub fn production_sheets(doc: &pw_doc::DesignDocument) -> Vec<Sheet> {
         blank(),
         money(q.markup),
     ]));
+    if q.discount_percent > 0 {
+        rows.push(TableRow::plain(vec![
+            format!("Discount {} %", q.discount_percent),
+            blank(),
+            blank(),
+            blank(),
+            format!("−{}", money(q.discount)),
+        ]));
+    }
     rows.push(TableRow::plain(vec![
         format!("VAT {} %", q.vat_percent),
         blank(),
@@ -495,11 +633,38 @@ pub fn production_sheets(doc: &pw_doc::DesignDocument) -> Vec<Sheet> {
         blank(),
         money(q.total),
     ]));
-    let mut notes = vec![
+    if q.deposit_percent > 0 {
+        rows.push(TableRow::plain(vec![
+            format!("Deposit {} % before work starts", q.deposit_percent),
+            blank(),
+            blank(),
+            blank(),
+            money(q.deposit),
+        ]));
+    }
+    let t = &q.terms;
+    let mut notes = Vec::new();
+    if !t.client.is_empty() {
+        notes.push(format!("For: {}", t.client));
+    }
+    if !t.reference.is_empty() {
+        notes.push(format!("Quote {}", t.reference));
+    }
+    if t.valid_days > 0 {
+        notes.push(format!("Prices hold for {} days.", t.valid_days));
+    }
+    notes.extend([
         format!("Prices in {}, whole units.", q.currency),
         "Amount = quantity × unit price, rounded half up.".into(),
-        "Markup on the subtotal; VAT on subtotal + markup.".into(),
-    ];
+        if q.discount_percent > 0 {
+            "Markup on the subtotal; discount on subtotal + markup; VAT on the rest.".into()
+        } else {
+            "Markup on the subtotal; VAT on subtotal + markup.".into()
+        },
+    ]);
+    if !t.terms.is_empty() {
+        notes.push(t.terms.clone());
+    }
     if !q.missing.is_empty() {
         notes.push(format!(
             "Not priced, left out of the total: {}.",

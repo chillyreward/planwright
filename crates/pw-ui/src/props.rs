@@ -890,6 +890,56 @@ fn item(ui: &mut Ui, session: &mut Session, ed: &mut Editor, id: &str) {
                 );
             });
     }
+    if let ItemKind::Worktop(w) = &it.kind {
+        heading(ui, "Cut-outs");
+        if w.cutouts.is_empty() {
+            ui.label(
+                RichText::new("None. Use the sink's or hob's own cut-out template for the size.")
+                    .color(TOKENS.ink_muted),
+            );
+        }
+        for (k, c) in w.cutouts.iter().enumerate() {
+            ui.label(RichText::new(format!("{} {}", c.kind.word(), k + 1)).family(theme::strong()));
+            grid(ui, &format!("cutout-{id}-{k}"), |ui| {
+                let lim = pw_doc::items::limits::CUTOUT_SIZE;
+                for (label, key, v, range) in [
+                    ("From left end", "x", c.x, 0..=w.length),
+                    ("From back edge", "y", c.y, 0..=w.depth),
+                    ("Width", "width", c.width, lim.clone()),
+                    ("Depth", "depth", c.depth, lim.clone()),
+                ] {
+                    ui.label(label);
+                    ui.horizontal(|ui| {
+                        if let Some(n) = mm_field(ui, Id::unique(("co", id, k, key)), v, range, label) {
+                            cmds.push(("worktop.updateCutout", json!({ "item": id, "index": k, key: n })));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+            if ui
+                .small_button(format!("Remove {}", c.kind.word().to_lowercase()))
+                .clicked()
+            {
+                cmds.push(("worktop.deleteCutout", json!({ "item": id, "index": k })));
+            }
+        }
+        ui.horizontal(|ui| {
+            // Starting sizes only; the designer types the template's own.
+            if ui.button("+ Sink").on_hover_text("A 760 × 440 mm hole, centred; change it to the sink's template").clicked() {
+                cmds.push((
+                    "worktop.addCutout",
+                    json!({ "item": id, "kind": "sink", "width": 760.min(w.length - 80), "depth": 440.min(w.depth - 80) }),
+                ));
+            }
+            if ui.button("+ Hob").on_hover_text("A 560 × 490 mm hole, centred; change it to the hob's template").clicked() {
+                cmds.push((
+                    "worktop.addCutout",
+                    json!({ "item": id, "kind": "hob", "width": 560.min(w.length - 80), "depth": 490.min(w.depth - 80) }),
+                ));
+            }
+        });
+    }
     ui.add_space(8.0);
     if ui.button("Delete").on_hover_text("Delete (Del)").clicked() {
         cmds.push(("item.delete", json!({ "item": id })));
