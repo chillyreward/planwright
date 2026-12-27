@@ -5,7 +5,8 @@
 //! by one into the free rectangle they fit best, on the first sheet that has room; a new sheet is
 //! opened only when none does. A few orders (longest side, area, width first), fits (short side,
 //! area) and split rules are each tried, and the layout with the fewest sheets (then the fullest
-//! sheets kept first, so the last one has the offcut) wins.
+//! sheets kept first, so the last one has the offcut) wins. Last, the parts on the final two to
+//! four sheets are searched again on their own, which often saves a sheet.
 //!
 //! Sizes: a sheet loses `trim` on every edge; each part takes its size plus `kerf` to its right
 //! and below (the saw cut). Coordinates are mm from the sheet's top-left corner, x along its length.
@@ -42,6 +43,18 @@ pub struct SheetLayout {
     /// Sheet size as bought.
     pub size: [Mm; 2],
     pub placements: Vec<Placement>,
+    /// Leftover pieces big enough to keep (see `Production::offcut_min`), largest first.
+    pub offcuts: Vec<Offcut>,
+}
+
+/// A leftover rectangle on a sheet, after its parts and their saw cuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offcut {
+    pub x: Mm,
+    pub y: Mm,
+    /// Along the sheet's length.
+    pub w: Mm,
+    pub h: Mm,
 }
 
 impl SheetLayout {
@@ -199,16 +212,17 @@ struct Open {
     placements: Vec<Placement>,
 }
 
-/// Lays every group of the cut list out on sheets.
+/// Lays every group of the cut list out on sheets, each board on its own sheet size.
 pub fn nest(list: &CutList, prod: &Production) -> (Vec<SheetLayout>, Vec<Unplaced>) {
-    let [sl, sw] = prod.sheet;
     let (kerf, trim) = (prod.kerf, prod.trim);
-    // The usable area, with room for the kerf after the last part in a row (it falls off the
-    // trimmed edge).
-    let (uw, uh) = (sl - 2 * trim + kerf, sw - 2 * trim + kerf);
     let mut sheets = Vec::new();
     let mut unplaced = Vec::new();
     for (gi, g) in list.groups.iter().enumerate() {
+        let size = prod.sheet_for(&g.material, g.thickness);
+        let [sl, sw] = size;
+        // The usable area, with room for the kerf after the last part in a row (it falls off the
+        // trimmed edge).
+        let (uw, uh) = (sl - 2 * trim + kerf, sw - 2 * trim + kerf);
         // Every part once, largest first (longest side, then area).
         let mut parts: Vec<usize> = Vec::new();
         for (ri, r) in g.rows.iter().enumerate() {
@@ -269,18 +283,91 @@ pub fn nest(list: &CutList, prod: &Production) -> (Vec<SheetLayout>, Vec<Unplace
                 }
             }
         }
-        let open = best.unwrap_or_default();
+        let mut open = best.unwrap_or_default();
+        improve_tail(g, &mut open, uw, uh, kerf, trim);
+        let [ml, mw] = prod.offcut_min;
         for s in open {
+            // A free rectangle's size includes the kerf of the cut that frees it.
+            let mut offcuts: Vec<Offcut> = s
+                .free
+                .iter()
+                .map(|f| Offcut {
+                    x: trim + f.x,
+                    y: trim + f.y,
+                    w: f.w - kerf,
+                    h: f.h - kerf,
+                })
+                .filter(|o| {
+                    let (a, b) = (o.w.max(o.h), o.w.min(o.h));
+                    a >= ml.max(mw) && b >= ml.min(mw)
+                })
+                .collect();
+            offcuts.sort_by_key(|o| std::cmp::Reverse((i128::from(o.w) * i128::from(o.h), o.x, o.y)));
             sheets.push(SheetLayout {
                 group: gi,
                 material: g.material.clone(),
                 thickness: g.thickness,
-                size: prod.sheet,
+                size,
                 placements: s.placements,
+                offcuts,
             });
         }
     }
     (sheets, unplaced)
+}
+
+/// Tries to fit the parts of the last few sheets onto one sheet fewer: the first sheets of a
+/// layout are full, the waste is at the end, so a fresh search over just those parts often frees a
+/// sheet. The search is seeded, so the same design always gives the same layout.
+fn improve_tail(g: &crate::Group, open: &mut Vec<Open>, uw: Mm, uh: Mm, kerf: Mm, trim: Mm) {
+    for k in [2usize, 3, 4] {
+        if open.len() < k {
+            break;
+        }
+        let tail_start = open.len() - k;
+        let parts: Vec<usize> = open[tail_start..]
+            .iter()
+            .flat_map(|s| s.placements.iter().map(|p| p.row))
+            .collect();
+        // Area bound: k − 1 sheets cannot hold more than their area.
+        let area: i128 = parts
+            .iter()
+            .map(|&r| i128::from(g.rows[r].length + kerf) * i128::from(g.rows[r].width + kerf))
+            .sum();
+        if area > i128::from(uw) * i128::from(uh) * (k as i128 - 1) {
+            continue;
+        }
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03 ^ (parts.len() as u64) << 8 ^ k as u64;
+        let mut order = parts.clone();
+        order.sort_by_key(|&r| std::cmp::Reverse(g.rows[r].area()));
+        for attempt in 0..600 {
+            if attempt > 0 {
+                for i in (1..order.len()).rev() {
+                    seed = seed
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    let j = (seed >> 33) as usize % (i + 1);
+                    order.swap(i, j);
+                }
+            }
+            let fit = if attempt % 2 == 0 {
+                Fit::ShortSide
+            } else {
+                Fit::Area
+            };
+            let split = if attempt % 4 < 2 {
+                Split::MaxArea
+            } else {
+                Split::ShorterLeftover
+            };
+            let fresh = pack_in_order(g, &order, fit, split, uw, uh, kerf, trim);
+            if fresh.len() < k {
+                open.truncate(tail_start);
+                open.extend(fresh);
+                return;
+            }
+        }
+    }
 }
 
 /// Puts a part at the top-left of free rectangle `fi` and splits what is left of it with one

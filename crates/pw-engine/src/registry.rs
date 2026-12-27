@@ -57,16 +57,23 @@ pub static COMMANDS: &[CommandSpec] = &[
     cmd!(
         "production.set",
         "Set sheet size, kerf and trim",
-        "sheet: [length, width] mm (2440 × 1220); kerf: mm (4); trim: mm per edge (10); bandingAllowance: mm per edge (30)",
+        "sheet: [length, width] mm (2440 × 1220); kerf: mm (4); trim: mm per edge (10); bandingAllowance: mm per edge (30); offcutMin: [length, width] mm kept as offcuts (300 × 100); sheets: [{ material, thickness (optional), size: [length, width] | null }] — boards sold in another size",
         true,
         production::production_set
     ),
     cmd!(
         "price.set",
         "Change prices",
-        "currency: KES; boards: [{ material, thickness, perSheet | null }]; banding / worktops: [{ material, perMetre | null }]; hardware: { hinge, runnerPair, handle, shelfPin }; labour: { perCabinet, perSheet }; markupPercent; vatPercent — whole currency units",
+        "currency: KES; boards: [{ material, thickness, perSheet | null }]; banding / worktops: [{ material, perMetre | null, label: \"1 mm PVC, white\" }]; hardware: { hinge, runnerPair, handle, shelfPin }; labour: { perCabinet, perSheet }; worktopCutout; worktopJoint; markupPercent; vatPercent — whole currency units",
         true,
         production::price_set
+    ),
+    cmd!(
+        "quote.setTerms",
+        "Set quote terms",
+        "client; reference; validDays (30); discountPercent; depositPercent; terms: payment terms text",
+        true,
+        production::quote_set_terms
     ),
     cmd!("price.list", "Price list", "", false, production::price_list),
     cmd!(
@@ -269,6 +276,27 @@ pub static COMMANDS: &[CommandSpec] = &[
         "wall: id; side: positive|negative; material (white-quartz); thickness (38); overhang (20) past the doors, or depth",
         true,
         items::worktop_fit
+    ),
+    cmd!(
+        "worktop.addCutout",
+        "Add a sink or hob cut-out",
+        "item: worktop id; kind: sink | hob | other (sink); width, depth: the hole in mm (from the appliance's template); x: mm from the worktop's left end (centred); y: mm from its back edge (centred)",
+        true,
+        items::worktop_add_cutout
+    ),
+    cmd!(
+        "worktop.updateCutout",
+        "Move or resize a cut-out",
+        "item; index: 0 is the first; kind; x; y; width; depth",
+        true,
+        items::worktop_update_cutout
+    ),
+    cmd!(
+        "worktop.deleteCutout",
+        "Remove a cut-out",
+        "item; index",
+        true,
+        items::worktop_delete_cutout
     ),
     cmd!("material.list", "List materials", "", false, items::material_list),
     cmd!(

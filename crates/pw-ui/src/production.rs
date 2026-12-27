@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::editor::{Editor, ExportRequest};
 use crate::theme::{self, TOKENS};
-use crate::widgets::{mm_field, money_field};
+use crate::widgets::{mm_field, money_field, text_field};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -234,6 +234,31 @@ fn sheets(ui: &mut Ui, pd: &Production) {
                 hovered = Some(pl);
             }
         }
+        for o in &s.offcuts {
+            let r = Rect::from_min_max(at(o.x, o.y), at(o.x + o.w, o.y + o.h));
+            let dash = egui::Shape::dashed_line(
+                &[
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ],
+                Stroke::new(1.0, TOKENS.ink_muted),
+                5.0,
+                4.0,
+            );
+            p.extend(dash);
+            if r.width() > 70.0 && r.height() > 14.0 {
+                p.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("offcut {}×{}", o.w, o.h),
+                    egui::FontId::new(11.0, theme::numbers()),
+                    TOKENS.ink_muted,
+                );
+            }
+        }
         if let Some(pl) = hovered
             && let Some(r) = g.rows.get(pl.row)
         {
@@ -251,7 +276,7 @@ fn sheets(ui: &mut Ui, pd: &Production) {
     ui.add_space(8.0);
     ui.label(
         RichText::new(
-            "Every cut runs edge to edge, so a panel saw can make them. Sheet length runs left to right.",
+            "Every cut runs edge to edge, so a panel saw can make them. Sheet length runs left to right. Dashed: offcuts big enough to keep.",
         )
         .color(TOKENS.ink_muted),
     );
@@ -284,23 +309,55 @@ fn quote(ui: &mut Ui, pd: &Production) {
                 num(ui, price(l.amount));
                 ui.end_row();
             }
-            for (label, v, strong) in [
-                ("Subtotal".to_owned(), q.subtotal, true),
-                (format!("Markup {} %", q.markup_percent), q.markup, false),
-                (format!("VAT {} %", q.vat_percent), q.vat, false),
-                (format!("Total ({})", q.currency), q.total, true),
-            ] {
+            let mut totals = vec![
+                ("Subtotal".to_owned(), money(q.subtotal), true),
+                (format!("Markup {} %", q.markup_percent), money(q.markup), false),
+            ];
+            if q.discount_percent > 0 {
+                totals.push((
+                    format!("Discount {} %", q.discount_percent),
+                    format!("−{}", money(q.discount)),
+                    false,
+                ));
+            }
+            totals.push((format!("VAT {} %", q.vat_percent), money(q.vat), false));
+            totals.push((format!("Total ({})", q.currency), money(q.total), true));
+            if q.deposit_percent > 0 {
+                totals.push((
+                    format!("Deposit {} %", q.deposit_percent),
+                    money(q.deposit),
+                    false,
+                ));
+            }
+            for (label, v, strong) in totals {
                 let t = RichText::new(label);
                 ui.label(if strong { t.family(theme::strong()) } else { t });
                 ui.label("");
                 ui.label("");
                 ui.label("");
-                num(ui, money(v));
+                num(ui, v);
                 ui.end_row();
             }
         });
+    let t = &q.terms;
     ui.add_space(8.0);
-    ui.label(RichText::new("Amounts are quantity × unit price, rounded half up to a whole unit; metres are rounded up to the centimetre.").color(TOKENS.ink_muted));
+    let mut lines = Vec::new();
+    if !t.client.is_empty() {
+        lines.push(format!("For {}", t.client));
+    }
+    if !t.reference.is_empty() {
+        lines.push(format!("Quote {}", t.reference));
+    }
+    if t.valid_days > 0 {
+        lines.push(format!("Prices hold for {} days", t.valid_days));
+    }
+    if !lines.is_empty() {
+        ui.label(lines.join(" · "));
+    }
+    if !t.terms.is_empty() {
+        ui.label(&t.terms);
+    }
+    ui.label(RichText::new("Amounts are quantity × unit price, rounded half up to a whole unit; metres are rounded up to the centimetre. Client, discount, deposit and terms are under Prices and settings.").color(TOKENS.ink_muted));
 }
 
 fn prices(ui: &mut Ui, session: &mut Session, ed: &mut Editor, list: Option<&pw_cutlist::CutList>) {
@@ -370,6 +427,116 @@ fn prices(ui: &mut Ui, session: &mut Session, ed: &mut Editor, list: Option<&pw_
                 });
                 ui.end_row();
             }
+            let olim = pw_doc::production::limits::OFFCUT;
+            ui.label("Keep offcuts from");
+            ui.horizontal(|ui| {
+                if let Some(v) = mm_field(
+                    ui,
+                    Id::unique("offcut-l"),
+                    prod.offcut_min[0],
+                    olim.0..=olim.1,
+                    "Smallest offcut length worth keeping",
+                ) {
+                    cmds.push(("production.set", json!({ "offcutMin": [v, prod.offcut_min[1]] })));
+                }
+                ui.label("×");
+                if let Some(v) = mm_field(
+                    ui,
+                    Id::unique("offcut-w"),
+                    prod.offcut_min[1],
+                    olim.0..=olim.1,
+                    "Smallest offcut width worth keeping",
+                ) {
+                    cmds.push(("production.set", json!({ "offcutMin": [prod.offcut_min[0], v] })));
+                }
+            });
+            ui.end_row();
+        });
+
+    // Boards sold in another size: one row per board in use.
+    if let Some(l) = list
+        && !l.groups.is_empty()
+    {
+        heading(ui, "Board sizes");
+        ui.label(
+            RichText::new("Leave as standard, or set the size your supplier sells this board in.")
+                .color(TOKENS.ink_muted),
+        );
+        egui::Grid::new("board-sizes")
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                let lim = pw_doc::production::limits::SHEET;
+                for g in &l.groups {
+                    let own = prod.sheets.iter().find(|x| {
+                        x.material == g.material && x.thickness == Some(g.thickness)
+                    });
+                    let size = prod.sheet_for(&g.material, g.thickness);
+                    ui.label(format!("{} {} mm", g.material_name, g.thickness));
+                    ui.horizontal(|ui| {
+                        let set = |v: [i64; 2]| {
+                            (
+                                "production.set",
+                                json!({ "sheets": [{ "material": g.material, "thickness": g.thickness, "size": v }] }),
+                            )
+                        };
+                        if let Some(v) = mm_field(
+                            ui,
+                            Id::unique(("bs-l", &g.material, g.thickness)),
+                            size[0],
+                            lim.0..=lim.1,
+                            "Sheet length for this board",
+                        ) {
+                            cmds.push(set([v, size[1]]));
+                        }
+                        ui.label("×");
+                        if let Some(v) = mm_field(
+                            ui,
+                            Id::unique(("bs-w", &g.material, g.thickness)),
+                            size[1],
+                            lim.0..=lim.1,
+                            "Sheet width for this board",
+                        ) {
+                            cmds.push(set([size[0], v]));
+                        }
+                        if own.is_some() && ui.small_button("Standard").clicked() {
+                            cmds.push((
+                                "production.set",
+                                json!({ "sheets": [{ "material": g.material, "thickness": g.thickness, "size": null }] }),
+                            ));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+    }
+
+    heading(ui, "Quote");
+    egui::Grid::new("quote-terms")
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            let t = &prod.quote;
+            for (label, key, value, hint) in [
+                ("Client", "client", &t.client, "Client name"),
+                ("Reference", "reference", &t.reference, "Your quote number"),
+                ("Terms", "terms", &t.terms, "Payment terms"),
+            ] {
+                ui.label(label);
+                if let Some(v) = text_field(ui, Id::unique(("terms", key)), value, 320.0, hint) {
+                    cmds.push(("quote.setTerms", json!({ key: v })));
+                }
+                ui.end_row();
+            }
+            for (label, key, value) in [
+                ("Prices hold, days", "validDays", t.valid_days),
+                ("Discount %", "discountPercent", t.discount_percent),
+                ("Deposit %", "depositPercent", t.deposit_percent),
+            ] {
+                ui.label(label);
+                if let Some(v) = money_field(ui, Id::unique(("terms", key)), Some(value)) {
+                    cmds.push(("quote.setTerms", json!({ key: v.unwrap_or(0) })));
+                }
+                ui.end_row();
+            }
         });
 
     heading(ui, &format!("Prices ({}, whole units)", pr.currency));
@@ -418,12 +585,23 @@ fn prices(ui: &mut Ui, session: &mut Session, ed: &mut Editor, list: Option<&pw_
                     continue;
                 }
                 ui.label(format!("Banding for {name}, per metre"));
-                if let Some(v) = money_field(ui, Id::unique(("band", m)), pr.banding_for(m)) {
-                    cmds.push((
-                        "price.set",
-                        json!({ "banding": [{ "material": m, "perMetre": v }] }),
-                    ));
-                }
+                ui.horizontal(|ui| {
+                    if let Some(v) = money_field(ui, Id::unique(("band", m)), pr.banding_for(m)) {
+                        cmds.push((
+                            "price.set",
+                            json!({ "banding": [{ "material": m, "perMetre": v }] }),
+                        ));
+                    }
+                    if let Some(v) = text_field(
+                        ui,
+                        Id::unique(("band-label", m)),
+                        pr.banding_label(m).unwrap_or_default(),
+                        160.0,
+                        "e.g. 1 mm PVC, white",
+                    ) {
+                        cmds.push(("price.set", json!({ "banding": [{ "material": m, "label": v }] })));
+                    }
+                });
                 ui.end_row();
             }
             let mut tops: Vec<String> = d
@@ -441,11 +619,35 @@ fn prices(ui: &mut Ui, session: &mut Session, ed: &mut Editor, list: Option<&pw_
                     "Worktop {}, per metre",
                     d.material_name(&m).unwrap_or_else(|| m.clone())
                 ));
-                if let Some(v) = money_field(ui, Id::unique(("top", &m)), pr.worktop(&m)) {
-                    cmds.push((
-                        "price.set",
-                        json!({ "worktops": [{ "material": m, "perMetre": v }] }),
-                    ));
+                ui.horizontal(|ui| {
+                    if let Some(v) = money_field(ui, Id::unique(("top", &m)), pr.worktop(&m)) {
+                        cmds.push((
+                            "price.set",
+                            json!({ "worktops": [{ "material": m, "perMetre": v }] }),
+                        ));
+                    }
+                    if let Some(v) = text_field(
+                        ui,
+                        Id::unique(("top-label", &m)),
+                        pr.worktop_label(&m).unwrap_or_default(),
+                        160.0,
+                        "e.g. 38 mm, square edge",
+                    ) {
+                        cmds.push((
+                            "price.set",
+                            json!({ "worktops": [{ "material": m, "label": v }] }),
+                        ));
+                    }
+                });
+                ui.end_row();
+            }
+            for (label, key, value) in [
+                ("Worktop cut-out (sink, hob)", "worktopCutout", pr.worktop_cutout),
+                ("Worktop joint", "worktopJoint", pr.worktop_joint),
+            ] {
+                ui.label(label);
+                if let Some(v) = money_field(ui, Id::unique(("top-work", key)), value) {
+                    cmds.push(("price.set", json!({ key: v })));
                 }
                 ui.end_row();
             }

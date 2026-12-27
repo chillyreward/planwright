@@ -627,18 +627,61 @@ pub fn cabinet_parts(c: &Cabinet) -> Vec<Part> {
     b.parts
 }
 
+/// A worktop as one slab, or as the pieces of slab around its cut-outs (so the 3D view and the
+/// walkthrough show the holes). `x` runs along the worktop, `y` from the wall.
 pub fn worktop_parts(w: &Worktop) -> Vec<Part> {
+    // Rectangles [x0, y0, x1, y1] still solid.
+    let mut solid = vec![[0, 0, w.length, w.depth]];
+    for c in &w.cutouts {
+        let hole = [c.x, c.y, c.x + c.width, c.y + c.depth];
+        let mut next = Vec::with_capacity(solid.len() + 3);
+        for r in solid {
+            let touches = hole[0] < r[2] && r[0] < hole[2] && hole[1] < r[3] && r[1] < hole[3];
+            if !touches {
+                next.push(r);
+                continue;
+            }
+            let (hx0, hy0) = (hole[0].max(r[0]), hole[1].max(r[1]));
+            let (hx1, hy1) = (hole[2].min(r[2]), hole[3].min(r[3]));
+            // Full-length strips behind and in front of the hole, then the two ends beside it.
+            for piece in [
+                [r[0], r[1], r[2], hy0],
+                [r[0], hy1, r[2], r[3]],
+                [r[0], hy0, hx0, hy1],
+                [hx1, hy0, r[2], hy1],
+            ] {
+                if piece[2] > piece[0] && piece[3] > piece[1] {
+                    next.push(piece);
+                }
+            }
+        }
+        solid = next;
+    }
     let mut b = Builder { parts: Vec::new() };
-    b.panel(
-        "Worktop",
-        Role::Worktop,
-        &w.material,
-        [0, 0, 0],
-        [w.length, w.depth, w.thickness],
-        Grain::X,
-        vec![w.length],
-        None,
-    );
+    let n = solid.len();
+    for (k, r) in solid.into_iter().enumerate() {
+        let name = if n == 1 {
+            "Worktop".to_owned()
+        } else {
+            format!("Worktop piece {}", k + 1)
+        };
+        // The front edge is finished where a piece reaches the front.
+        let banded = if r[3] == w.depth {
+            vec![r[2] - r[0]]
+        } else {
+            vec![]
+        };
+        b.panel(
+            &name,
+            Role::Worktop,
+            &w.material,
+            [r[0], r[1], 0],
+            [r[2], r[3], w.thickness],
+            Grain::X,
+            banded,
+            None,
+        );
+    }
     b.parts
 }
 

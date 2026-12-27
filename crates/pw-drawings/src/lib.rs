@@ -515,6 +515,46 @@ fn plan_items(doc: &DesignDocument, shapes: &mut Vec<Shape>, above: &mut Vec<Sha
             dashed: false,
             ink: Ink::Item,
         });
+        if let ItemKind::Worktop(w) = &it.kind {
+            for c in &w.cutouts {
+                let (x0, y0) = (c.x as f64, c.y as f64);
+                let (x1, y1) = (x0 + c.width as f64, y0 + c.depth as f64);
+                shapes.push(Shape::Polyline {
+                    pts: f.rect(x0, y0, x1, y1).to_vec(),
+                    closed: true,
+                    dashed: false,
+                    ink: Ink::Item,
+                });
+                let (a, b) = (f.at(x0, y0), f.at(x1, y1));
+                if c.kind == pw_doc::CutoutKind::Hob {
+                    // Four burners, as hobs are drawn.
+                    let r = (c.width.min(c.depth) as f64 / 5.0).max(20.0);
+                    for (u, v) in [(0.28, 0.3), (0.72, 0.3), (0.28, 0.7), (0.72, 0.7)] {
+                        let at = f.at(x0 + (x1 - x0) * u, y0 + (y1 - y0) * v);
+                        let ring: Vec<Vec2> = (0..16)
+                            .map(|k| {
+                                let t = k as f64 / 16.0 * std::f64::consts::TAU;
+                                at + Vec2::new(t.cos(), t.sin()) * r
+                            })
+                            .collect();
+                        shapes.push(Shape::Polyline {
+                            pts: ring,
+                            closed: true,
+                            dashed: false,
+                            ink: Ink::Item,
+                        });
+                    }
+                } else {
+                    // A sink or other hole: crossed, as a void is drawn.
+                    shapes.push(Shape::Line { a, b, ink: Ink::Item });
+                    shapes.push(Shape::Line {
+                        a: f.at(x1, y0),
+                        b: f.at(x0, y1),
+                        ink: Ink::Item,
+                    });
+                }
+            }
+        }
     }
 }
 

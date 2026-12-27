@@ -161,3 +161,123 @@ fn a_schema_3_design_opens_with_the_standard_sheet_and_no_prices() {
     assert_eq!(t.document().schema_version, pw_doc::SCHEMA_VERSION);
     let _ = s.execute("doc.info", &json!({}));
 }
+
+#[test]
+fn board_sizes_offcuts_terms_and_cut_outs_through_the_commands() {
+    let mut s = kitchen_flat();
+    let before = s.execute("cutlist.get", &json!({})).unwrap();
+    // Another size for white board: every white sheet takes it.
+    s.execute(
+        "production.set",
+        &json!({ "sheets": [{ "material": "white-melamine", "thickness": 18, "size": [2800, 2070] }], "offcutMin": [400, 150] }),
+    )
+    .unwrap();
+    let after = s.execute("cutlist.get", &json!({})).unwrap();
+    for l in after["layouts"].as_array().unwrap() {
+        let want = if l["material"] == "white-melamine" && l["thickness"] == 18 {
+            json!([2800, 2070])
+        } else {
+            json!([2440, 1220])
+        };
+        assert_eq!(l["size"], want);
+        for o in l["offcuts"].as_array().unwrap() {
+            let (w, h) = (o["w"].as_i64().unwrap(), o["h"].as_i64().unwrap());
+            assert!(w.max(h) >= 400 && w.min(h) >= 150, "{o}");
+        }
+    }
+    assert!(after["sheets"].as_u64() <= before["sheets"].as_u64());
+    // A size for a material that does not exist is refused and changes nothing.
+    let rev = s.revision();
+    assert!(
+        s.execute(
+            "production.set",
+            &json!({ "sheets": [{ "material": "unobtainium", "size": [2800, 2070] }] })
+        )
+        .is_err()
+    );
+    assert_eq!(s.revision(), rev);
+
+    // Quote terms and labels.
+    s.execute(
+        "quote.setTerms",
+        &json!({ "client": "Wanjiku", "reference": "Q-0001", "discountPercent": 5, "depositPercent": 60, "terms": "Balance on fitting." }),
+    )
+    .unwrap();
+    s.execute(
+        "price.set",
+        &json!({ "banding": [{ "material": "white-melamine", "perMetre": 40, "label": "1 mm PVC, white" }], "worktopCutout": 1500 }),
+    )
+    .unwrap();
+    // A label alone keeps the price.
+    s.execute(
+        "price.set",
+        &json!({ "banding": [{ "material": "white-melamine", "label": "2 mm PVC, white" }] }),
+    )
+    .unwrap();
+    let list = s.execute("price.list", &json!({})).unwrap();
+    assert_eq!(list["banding"][0]["perMetre"], 40);
+    assert_eq!(list["banding"][0]["label"], "2 mm PVC, white");
+    let q = s.execute("quote.get", &json!({})).unwrap();
+    assert_eq!(q["discountPercent"], 5);
+    assert_eq!(q["terms"]["client"], "Wanjiku");
+    assert!(
+        q["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["item"].as_str().unwrap().contains("2 mm PVC, white"))
+    );
+    assert!(
+        s.execute("quote.setTerms", &json!({ "depositPercent": 120 }))
+            .is_err()
+    );
+
+    // A sink in the first worktop: in the quote, drawn on the plan; one too close to the edge is
+    // refused.
+    let items = s.execute("item.list", &json!({})).unwrap();
+    let top = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["is"] == "worktop" && i["width"].as_i64().unwrap_or(0) >= 1200)
+        .map(|i| i["item"].as_str().unwrap().to_owned())
+        .unwrap();
+    s.execute(
+        "worktop.addCutout",
+        &json!({ "item": top, "kind": "sink", "width": 760, "depth": 440 }),
+    )
+    .unwrap();
+    let q = s.execute("quote.get", &json!({})).unwrap();
+    let line = q["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["item"].as_str().unwrap().starts_with("Worktop cut-outs"))
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (line["qty"].clone(), line["amount"].clone()),
+        (json!("1"), json!(1500))
+    );
+    let rev = s.revision();
+    assert!(
+        s.execute(
+            "worktop.updateCutout",
+            &json!({ "item": top, "index": 0, "y": 5 })
+        )
+        .is_err()
+    );
+    assert_eq!(s.revision(), rev);
+    let svg = s.execute("export.svg", &json!({})).unwrap()["svg"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!svg.is_empty());
+    s.execute("worktop.deleteCutout", &json!({ "item": top, "index": 0 }))
+        .unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    let pdf = s
+        .execute("export.production", &json!({ "date": "2026-12-27" }))
+        .unwrap();
+    assert!(pdf["pdf"].as_str().is_none_or(|p| !p.is_empty()));
+}

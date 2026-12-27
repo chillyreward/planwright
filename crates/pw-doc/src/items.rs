@@ -154,6 +154,50 @@ pub struct Worktop {
     pub depth: Mm,
     pub thickness: Mm,
     pub material: String,
+    /// Holes cut through the worktop for a sink, a hob or anything else (schema 5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cutouts: Vec<Cutout>,
+}
+
+/// A rectangular hole through a worktop. `x` runs along the worktop from its left end, `y` from
+/// its back edge (the wall), both to the hole's near corner; sizes are the hole itself, from the
+/// sink's or hob's own cut-out template.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cutout {
+    pub kind: CutoutKind,
+    pub x: Mm,
+    pub y: Mm,
+    pub width: Mm,
+    pub depth: Mm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CutoutKind {
+    Sink,
+    Hob,
+    Other,
+}
+
+impl CutoutKind {
+    pub const ALL: [CutoutKind; 3] = [CutoutKind::Sink, CutoutKind::Hob, CutoutKind::Other];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            CutoutKind::Sink => "sink",
+            CutoutKind::Hob => "hob",
+            CutoutKind::Other => "other",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            CutoutKind::Sink => "Sink",
+            CutoutKind::Hob => "Hob",
+            CutoutKind::Other => "Cut-out",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -499,6 +543,10 @@ pub mod limits {
     pub const WORKTOP_LENGTH: RangeInclusive<Mm> = 100..=6000;
     pub const WORKTOP_DEPTH: RangeInclusive<Mm> = 200..=1500;
     pub const WORKTOP_THICKNESS: RangeInclusive<Mm> = 10..=100;
+    /// Worktop left around a cut-out on every side.
+    pub const CUTOUT_EDGE: Mm = 40;
+    pub const CUTOUT_SIZE: RangeInclusive<Mm> = 20..=1500;
+    pub const CUTOUTS: usize = 6;
     pub const FURNITURE_SIZE: RangeInclusive<Mm> = 50..=6000;
     pub const ELEVATION: RangeInclusive<Mm> = 0..=5000;
 }

@@ -140,6 +140,7 @@ fn worktops_and_furniture_are_their_stated_size() {
         depth: 600,
         thickness: 38,
         material: "oak-block".into(),
+        cutouts: Vec::new(),
     });
     assert_eq!(w[0].size(), [2400, 600, 38]);
     for kind in FurnitureKind::ALL {
@@ -259,5 +260,37 @@ fn every_hole_is_on_a_face_of_its_part() {
                 assert!(h.depth < q.thickness, "{} drilled through", q.name);
             }
         }
+    }
+}
+
+#[test]
+fn a_sink_cut_out_leaves_a_hole_and_keeps_the_rest_of_the_slab() {
+    let w = Worktop {
+        length: 2400,
+        depth: 600,
+        thickness: 38,
+        material: "oak-block".into(),
+        cutouts: vec![pw_doc::Cutout {
+            kind: pw_doc::CutoutKind::Sink,
+            x: 800,
+            y: 80,
+            width: 760,
+            depth: 440,
+        }],
+    };
+    let parts = worktop_parts(&w);
+    assert_eq!(parts.len(), 4);
+    let area: i128 = parts
+        .iter()
+        .map(|p| i128::from(p.size()[0]) * i128::from(p.size()[1]))
+        .sum();
+    assert_eq!(area, 2400 * 600 - 760 * 440);
+    for (i, a) in parts.iter().enumerate() {
+        for b in parts.iter().skip(i + 1) {
+            assert!(!a.overlaps(b), "{} overlaps {}", a.name, b.name);
+        }
+        // Nothing solid inside the hole.
+        let inside = a.min[0] < 1560 && 800 < a.max[0] && a.min[1] < 520 && 80 < a.max[1];
+        assert!(!inside, "{} covers the sink", a.name);
     }
 }

@@ -20,7 +20,73 @@ pub struct Production {
     pub trim: Mm,
     /// Extra edge banding per banded edge, for trimming flush.
     pub banding_allowance: Mm,
+    /// Sheet sizes for particular boards, where a supplier sells them in another size (schema 5).
+    /// The first entry for the material at that thickness wins, then one for the material at any
+    /// thickness; otherwise `sheet`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<SheetSize>,
+    /// Leftover pieces at least this big (length × width, mm) are listed as offcuts to keep.
+    pub offcut_min: [Mm; 2],
     pub prices: PriceList,
+    /// What the quote says besides prices: client, reference, validity, discount, deposit, terms.
+    pub quote: QuoteTerms,
+}
+
+/// A board sold in a size other than the standard sheet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetSize {
+    pub material: String,
+    /// `None`: every thickness of the material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<Mm>,
+    /// Length (along the grain) × width, mm.
+    pub size: [Mm; 2],
+}
+
+/// The words around the prices on a quote. Discount and deposit are whole percentages; the
+/// discount comes off the subtotal plus markup, before VAT.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QuoteTerms {
+    pub client: String,
+    /// The designer's own quote number.
+    pub reference: String,
+    /// Days the prices hold; 0 leaves the line off.
+    pub valid_days: i64,
+    pub discount_percent: i64,
+    /// Asked for before work starts, as a share of the total.
+    pub deposit_percent: i64,
+    /// Payment terms and anything else, printed under the totals.
+    pub terms: String,
+}
+
+impl Default for QuoteTerms {
+    fn default() -> Self {
+        Self {
+            client: String::new(),
+            reference: String::new(),
+            valid_days: 30,
+            discount_percent: 0,
+            deposit_percent: 0,
+            terms: String::new(),
+        }
+    }
+}
+
+impl Production {
+    /// The sheet size a board is bought in.
+    pub fn sheet_for(&self, material: &str, thickness: Mm) -> [Mm; 2] {
+        self.sheets
+            .iter()
+            .find(|s| s.material == material && s.thickness == Some(thickness))
+            .or_else(|| {
+                self.sheets
+                    .iter()
+                    .find(|s| s.material == material && s.thickness.is_none())
+            })
+            .map_or(self.sheet, |s| s.size)
+    }
 }
 
 impl Default for Production {
@@ -30,7 +96,10 @@ impl Default for Production {
             kerf: 4,
             trim: 10,
             banding_allowance: 30,
+            sheets: Vec::new(),
+            offcut_min: [300, 100],
             prices: PriceList::default(),
+            quote: QuoteTerms::default(),
         }
     }
 }
@@ -43,6 +112,12 @@ pub mod limits {
     pub const TRIM: (Mm, Mm) = (0, 50);
     pub const BANDING_ALLOWANCE: (Mm, Mm) = (0, 200);
     pub const PERCENT: (i64, i64) = (0, 100);
+    pub const OFFCUT: (Mm, Mm) = (50, 3000);
+    pub const VALID_DAYS: (i64, i64) = (0, 365);
+    /// Characters in the client, reference and banding labels.
+    pub const SHORT_TEXT: usize = 80;
+    pub const TERMS_TEXT: usize = 1000;
+    pub const SHEET_SIZES: usize = 50;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +133,10 @@ pub struct PriceList {
     pub worktops: Vec<MaterialPrice>,
     pub hardware: Hardware,
     pub labour: Labour,
+    /// Cutting one sink, hob or tap hole in a worktop.
+    pub worktop_cutout: Option<i64>,
+    /// Joining two worktops (a mitre or butt joint with its bolts).
+    pub worktop_joint: Option<i64>,
     /// Added to the subtotal.
     pub markup_percent: i64,
     /// Charged on the subtotal plus markup.
@@ -73,6 +152,8 @@ impl Default for PriceList {
             worktops: Vec::new(),
             hardware: Hardware::default(),
             labour: Labour::default(),
+            worktop_cutout: None,
+            worktop_joint: None,
             markup_percent: 0,
             vat_percent: 0,
         }
@@ -92,6 +173,10 @@ pub struct BoardPrice {
 pub struct MaterialPrice {
     pub material: String,
     pub per_metre: i64,
+    /// What exactly is bought, for the bill of materials: "1 mm PVC, white" for a banding,
+    /// "40 mm, square edge" for a worktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// Unit prices of the hardware every cabinet needs.
@@ -131,6 +216,20 @@ impl PriceList {
             .map(|b| b.per_metre)
     }
 
+    pub fn banding_label(&self, material: &str) -> Option<&str> {
+        self.banding
+            .iter()
+            .find(|b| b.material == material)
+            .and_then(|b| b.label.as_deref())
+    }
+
+    pub fn worktop_label(&self, material: &str) -> Option<&str> {
+        self.worktops
+            .iter()
+            .find(|b| b.material == material)
+            .and_then(|b| b.label.as_deref())
+    }
+
     pub fn worktop(&self, material: &str) -> Option<i64> {
         self.worktops
             .iter()
@@ -152,6 +251,8 @@ impl PriceList {
                 h.shelf_pin,
                 self.labour.per_cabinet,
                 self.labour.per_sheet,
+                self.worktop_cutout,
+                self.worktop_joint,
             ]
             .into_iter()
             .flatten(),
@@ -197,7 +298,67 @@ pub fn problems(p: &Production) -> Vec<String> {
             p.banding_allowance
         ));
     }
+    if p.sheets.len() > limits::SHEET_SIZES {
+        out.push(format!("at most {} board sizes", limits::SHEET_SIZES));
+    }
+    let mut seen_size = std::collections::BTreeSet::new();
+    for s in &p.sheets {
+        if !s.size.iter().all(|&v| within(v, limits::SHEET)) {
+            out.push(format!(
+                "{} sheets are {}–{} mm on each side, not {} × {}",
+                s.material,
+                limits::SHEET.0,
+                limits::SHEET.1,
+                s.size[0],
+                s.size[1]
+            ));
+        }
+        if !seen_size.insert((s.material.as_str(), s.thickness)) {
+            out.push(format!("{} has two sheet sizes", s.material));
+        }
+    }
+    if !p.offcut_min.iter().all(|&v| within(v, limits::OFFCUT)) {
+        out.push(format!(
+            "the smallest offcut kept is {}–{} mm on each side",
+            limits::OFFCUT.0,
+            limits::OFFCUT.1
+        ));
+    }
+    let q = &p.quote;
+    for (what, v) in [("discount", q.discount_percent), ("deposit", q.deposit_percent)] {
+        if !within(v, limits::PERCENT) {
+            out.push(format!("the {what} is 0–100 %, not {v}"));
+        }
+    }
+    if !within(q.valid_days, limits::VALID_DAYS) {
+        out.push(format!(
+            "a quote holds for 0–{} days, not {}",
+            limits::VALID_DAYS.1,
+            q.valid_days
+        ));
+    }
+    if q.client.chars().count() > limits::SHORT_TEXT || q.reference.chars().count() > limits::SHORT_TEXT {
+        out.push(format!(
+            "the client and reference are at most {} characters",
+            limits::SHORT_TEXT
+        ));
+    }
+    if q.terms.chars().count() > limits::TERMS_TEXT {
+        out.push(format!("the terms are at most {} characters", limits::TERMS_TEXT));
+    }
     let pr = &p.prices;
+    if pr
+        .banding
+        .iter()
+        .chain(&pr.worktops)
+        .filter_map(|b| b.label.as_ref())
+        .any(|l| l.chars().count() > limits::SHORT_TEXT)
+    {
+        out.push(format!(
+            "price labels are at most {} characters",
+            limits::SHORT_TEXT
+        ));
+    }
     if pr.amounts().iter().any(|&a| a < 0) {
         out.push("prices cannot be negative".into());
     }
@@ -227,9 +388,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_board_can_have_its_own_sheet_size() {
+        let mut p = Production::default();
+        p.sheets.push(SheetSize {
+            material: "oak-veneer".into(),
+            thickness: None,
+            size: [2800, 2070],
+        });
+        p.sheets.push(SheetSize {
+            material: "oak-veneer".into(),
+            thickness: Some(6),
+            size: [2440, 1830],
+        });
+        assert_eq!(p.sheet_for("oak-veneer", 18), [2800, 2070]);
+        assert_eq!(p.sheet_for("oak-veneer", 6), [2440, 1830]);
+        assert_eq!(p.sheet_for("white-board", 18), [2440, 1220]);
+        assert!(problems(&p).is_empty());
+        p.sheets.push(SheetSize {
+            material: "oak-veneer".into(),
+            thickness: None,
+            size: [100, 100],
+        });
+        p.quote.deposit_percent = 120;
+        let all = problems(&p).join(" | ");
+        assert!(
+            all.contains("two sheet sizes") && all.contains("deposit"),
+            "{all}"
+        );
+    }
+
+    #[test]
     fn defaults_are_a_standard_sheet_and_an_empty_price_list() {
         let p = Production::default();
         assert_eq!(p.sheet, [2440, 1220]);
+        assert_eq!(p.sheet_for("white-board", 18), [2440, 1220]);
+        assert_eq!(p.quote.valid_days, 30);
         assert!(problems(&p).is_empty());
         assert_eq!(p.prices.currency, "KES");
         assert!(p.prices.amounts().is_empty());

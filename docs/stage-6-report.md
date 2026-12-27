@@ -38,12 +38,26 @@ The example kitchen (17 cabinets) gives 157 parts on 19 sheets; the whole export
 
 ![Production pack: quote](img/stage6-pack-quote.png)
 
+## Gaps closed after review (27 Dec)
+
+- **A sheet size per board.** `production.set { sheets: [{ material, thickness?, size }] }`, or "Board sizes" under Prices and settings: each board is laid out on its own size, and the bill of materials names it ("White melamine 6 mm, 2440 × 1830 mm sheets"). Test: `each_board_is_laid_out_on_its_own_sheet_size`.
+- **Offcuts.** Every leftover piece at least `offcutMin` (300 × 100 mm by default) is listed per sheet, drawn dashed with its size in the app and in the production pack, and returned by `cutlist.get` (`layouts[].offcuts`). Test: `offcuts_are_free_of_parts_inside_the_sheet_and_big_enough` (inside the sheet, clear of every part and its saw cut, never overlapping).
+- **Banding and worktop labels.** A banding or worktop price can say what is bought ("1 mm PVC, white", "38 mm, square edge"); the bill of materials and quote print it.
+- **Quote terms.** `quote.setTerms`: client, reference, days the prices hold, discount %, deposit %, payment terms. The discount comes off subtotal + markup before VAT; the deposit is a share of the total; all rounded half up, written on the quote. Test: `discount_deposit_cut_outs_and_joints_work_out_by_hand`.
+- **Worktop cut-outs and joints.** `worktop.addCutout` / `updateCutout` / `deleteCutout` (sink, hob, other; sizes from the appliance's template), with "+ Sink" and "+ Hob" in the worktop panel. A cut-out is a real hole in the 3D model and walkthrough, drawn on the plan (crossed for a sink, four rings for a hob), and checked: 40 mm of worktop on every side and between cut-outs. Joints are counted where two worktops meet. Both are priced per piece (`worktopCutout`, `worktopJoint`).
+- **Nesting.** After the full search, the parts on the last two to four sheets are searched again on their own (seeded, so layouts never change by themselves).
+- Schema 5 (all new fields optional; a version 4 file opens unchanged). Engine test: `board_sizes_offcuts_terms_and_cut_outs_through_the_commands`.
+
+![A sink cut-out in the walkthrough](img/stage6-sink-cutout.png)
+
+![A 2440 × 1830 sheet with its offcuts](img/stage6-offcuts.png)
+
+![Quote with discount, deposit and terms](img/stage6-quote-terms.png)
+
 ## Known gaps
 
 - **Real prices.** The sample list is all ones. Your prices go in through the Prices tab or `price.import`.
-- **Nesting is good, not optimal.** Guillotine layouts with a fixed search; a commercial optimiser may save a sheet on mixed jobs (the 6 mm backs in the example take 5 sheets where the area alone would allow 4). Offcuts are not tracked between jobs.
-- **One sheet size for every board.** A supplier selling 2800 × 2070 boards of one material needs a per-material size.
-- **Banding thickness and colour** are not separate choices: banding matches its board.
-- **No sales tax rules beyond one VAT rate**, no discounts, no deposits or payment terms on the quote.
-- **Worktops are priced by length only**, not by cut-outs (sink, hob) or joints.
+- **Nesting is good, not optimal.** In the example the 6 mm backs still take 5 standard sheets; counting only the parts that cannot share a sheet's height, at least 4 are needed, so a commercial optimiser may save one. Offcuts are listed but not carried into the next job.
+- **One VAT rate**; no other tax rules.
+- **Cut-out sizes are typed in** from the appliance's template; there is no sink or hob catalogue, and no sink or hob is drawn in 3D, only the hole.
 - The CSV is generic; specific optimiser formats (CutRite, OptiCut, a CNC's own) would need their exact column sets.
