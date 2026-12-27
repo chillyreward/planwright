@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
+# Built with maturin into a Python package (services/ai uses it); see crates/pw-py/README.md.
+exclude = ["crates/pw-py"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +22,7 @@ pw-drawings = { path = "crates/pw-drawings" }
 pw-mesh = { path = "crates/pw-mesh" }
 pw-engine = { path = "crates/pw-engine" }
 pw-ui = { path = "crates/pw-ui" }
+pw-mcp = { path = "crates/pw-mcp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 glam = { version = "0.34", default-features = false, features = ["std"] }

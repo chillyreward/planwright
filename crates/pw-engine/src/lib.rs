@@ -9,17 +9,23 @@
 use pw_doc::DesignDocument;
 use serde_json::{Value, json};
 
+pub mod batch;
 mod cmds;
 mod elec;
+mod files;
 mod items;
 mod params;
 pub mod production;
 mod registry;
+pub mod render;
 pub mod snap;
+pub mod suggest;
 pub use cmds::opening_defaults;
 pub use elec::kind_id as electrical_kind_id;
 pub use items::{FILL_WIDTHS, WALL_UNIT_ELEVATION, cabinet_kind_id, choose_widths, furniture_kind_id};
 pub use registry::{COMMANDS, CommandSpec};
+/// The design file version this engine writes.
+pub const SCHEMA_VERSION: u32 = pw_doc::SCHEMA_VERSION;
 
 /// One open design with its undo history.
 #[derive(Debug, Default)]
@@ -36,6 +42,9 @@ pub struct Session {
     warnings: Vec<String>,
     /// Set while a batch runs: commands inside it do not push their own undo steps.
     in_batch: bool,
+    /// Folders commands may read and write (resolved). `None`: anywhere (the desktop app, the
+    /// CLI); empty: no files at all.
+    file_roots: Option<Vec<std::path::PathBuf>>,
 }
 
 /// Everything that makes a design inconsistent: the document invariants, then anything that runs
@@ -97,6 +106,26 @@ impl Session {
 
     pub fn document(&self) -> &DesignDocument {
         &self.doc
+    }
+
+    /// Confines file commands to these folders (each must exist). `None` lifts the limit.
+    pub fn set_file_roots(&mut self, roots: Option<&[std::path::PathBuf]>) -> Result<(), String> {
+        self.file_roots = match roots {
+            None => None,
+            Some(list) => Some(
+                list.iter()
+                    .map(|r| {
+                        std::fs::canonicalize(r)
+                            .map_err(|e| format!("cannot use folder {}: {e}", r.display()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        };
+        Ok(())
+    }
+
+    pub fn file_roots(&self) -> Option<&[std::path::PathBuf]> {
+        self.file_roots.as_deref()
     }
 
     pub fn revision(&self) -> u64 {

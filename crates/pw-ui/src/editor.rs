@@ -19,7 +19,9 @@ use crate::theme::{TOKENS, numbers, strong};
 use crate::widgets::parse_mm;
 
 mod place;
+mod suggest;
 pub use place::Catalog;
+pub use suggest::Suggestion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -211,6 +213,8 @@ pub struct Editor {
     pub price_import_request: bool,
     /// The item or point the placing tools would add at the pointer, and whether it fits.
     place_ghost: Option<place::PlaceGhost>,
+    /// Steps proposed by the AI service, the electrical rules or an agent, not applied yet.
+    pub suggestion: Option<Suggestion>,
 }
 
 impl Default for Editor {
@@ -237,6 +241,7 @@ impl Default for Editor {
             texture_request: None,
             price_import_request: false,
             place_ghost: None,
+            suggestion: None,
         }
     }
 }
@@ -783,9 +788,11 @@ impl Editor {
 
         // ---- paint ----
         let style = PaintStyle::default();
-        let (rooms, shapes): (&[Room], &[Shape]) = match &self.preview {
-            Some((_, r, s)) => (r, s),
-            None => match &self.cache {
+        self.recheck_suggestion(session);
+        let (rooms, shapes): (&[Room], &[Shape]) = match (&self.preview, self.suggestion_plan()) {
+            (Some((_, r, s)), _) => (r, s),
+            (None, Some((r, s, _))) => (r, s),
+            (None, None) => match &self.cache {
                 Some(c) => (&c.rooms, &c.shapes),
                 None => (&[], &[]),
             },
@@ -836,6 +843,9 @@ impl Editor {
             Some((d, _, _)) => d,
             None => session.document(),
         };
+        if self.preview.is_none() {
+            self.paint_suggestion(&painter, rect, view, doc);
+        }
         self.paint_hover_and_selection(&painter, rect, view, doc, rooms);
         self.paint_tool(&painter, rect, view, doc, cursor);
         view.draw_scale_bar(&painter, rect);

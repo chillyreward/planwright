@@ -3,3 +3,9 @@
 *.planwright.autosave
 .DS_Store
 .vercel
+/crates/pw-py/target
+__pycache__/
+*.egg-info/
+.pytest_cache/
+/crates/pw-py/python/planwright/*.so
+/crates/pw-py/python/planwright/*.pyd

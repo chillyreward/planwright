@@ -11,6 +11,7 @@ pw-ui = { workspace = true }
 eframe = { workspace = true }
 env_logger = { workspace = true }
 rfd = "0.18"
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

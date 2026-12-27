@@ -17,6 +17,7 @@ mod files {
     pub struct WebFiles {
         inbox: Inbox,
         images: ImageInbox,
+        plans: ImageInbox,
         ctx: eframe::egui::Context,
     }
 
@@ -25,6 +26,7 @@ mod files {
             Self {
                 inbox: Rc::new(RefCell::new(None)),
                 images: Rc::new(RefCell::new(None)),
+                plans: Rc::new(RefCell::new(None)),
                 ctx,
             }
         }
@@ -32,6 +34,41 @@ mod files {
 
     fn js_err(e: JsValue) -> String {
         e.as_string().unwrap_or_else(|| format!("{e:?}"))
+    }
+
+    /// The browser's file picker for bytes (pictures, PDFs): the file arrives in `inbox`.
+    fn pick_bytes(accept: &str, inbox: ImageInbox, ctx: eframe::egui::Context) {
+        let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+            return;
+        };
+        let Some(input) = doc
+            .create_element("input")
+            .ok()
+            .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        input.set_type("file");
+        input.set_accept(accept);
+        let picker = input.clone();
+        let on_change = Closure::once(move |_: web_sys::Event| {
+            let Some(file) = picker.files().and_then(|f| f.get(0)) else {
+                return;
+            };
+            let name = file.name();
+            wasm_bindgen_futures::spawn_local(async move {
+                let read = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
+                let result = match read {
+                    Ok(buf) => Ok((name.clone(), js_sys::Uint8Array::new(&buf).to_vec())),
+                    Err(e) => Err(format!("Could not read {name}: {}", js_err(e))),
+                };
+                *inbox.borrow_mut() = Some(result);
+                ctx.request_repaint();
+            });
+        });
+        input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+        on_change.forget();
+        input.click();
     }
 
     impl Host for WebFiles {
@@ -113,39 +150,42 @@ mod files {
         }
 
         fn choose_image(&mut self) {
-            let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
-                return;
-            };
-            let Some(input) = doc
-                .create_element("input")
-                .ok()
-                .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
-            else {
-                return;
-            };
-            input.set_type("file");
-            input.set_accept("image/png,image/jpeg");
-            let picker = input.clone();
-            let inbox = self.images.clone();
-            let ctx = self.ctx.clone();
-            let on_change = Closure::once(move |_: web_sys::Event| {
-                let Some(file) = picker.files().and_then(|f| f.get(0)) else {
-                    return;
-                };
-                let name = file.name();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let read = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
-                    let result = match read {
-                        Ok(buf) => Ok((name.clone(), js_sys::Uint8Array::new(&buf).to_vec())),
-                        Err(e) => Err(format!("Could not read {name}: {}", js_err(e))),
-                    };
-                    *inbox.borrow_mut() = Some(result);
-                    ctx.request_repaint();
-                });
-            });
-            input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
-            on_change.forget();
-            input.click();
+            pick_bytes("image/png,image/jpeg", self.images.clone(), self.ctx.clone());
+        }
+
+        fn choose_plan(&mut self) {
+            pick_bytes(
+                "image/png,image/jpeg,application/pdf",
+                self.plans.clone(),
+                self.ctx.clone(),
+            );
+        }
+
+        fn poll_plan(&mut self) -> Option<Result<(String, Vec<u8>), String>> {
+            self.plans.borrow_mut().take()
+        }
+
+        fn deliver_bytes(&mut self, name: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
+            let doc = web_sys::window()
+                .and_then(|w| w.document())
+                .ok_or("no document")?;
+            let parts = js_sys::Array::new();
+            parts.push(&js_sys::Uint8Array::from(bytes));
+            let opts = web_sys::BlobPropertyBag::new();
+            opts.set_type(mime);
+            let blob =
+                web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js_err)?;
+            let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_err)?;
+            let a = doc
+                .create_element("a")
+                .map_err(js_err)?
+                .dyn_into::<web_sys::HtmlAnchorElement>()
+                .map_err(|_| "could not create a download link".to_owned())?;
+            a.set_href(&url);
+            a.set_download(name);
+            a.click();
+            web_sys::Url::revoke_object_url(&url).map_err(js_err)?;
+            Ok(())
         }
 
         fn poll_image(&mut self) -> Option<Result<(String, Vec<u8>), String>> {

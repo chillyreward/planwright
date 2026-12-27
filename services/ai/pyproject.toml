@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "planwright-ai"
+version = "0.1.0"
+description = "Planwright's assistant service: floor plans from photos and PDFs, layouts from descriptions"
+requires-python = ">=3.10"
+license = { text = "UNLICENSED" }
+# All permissive: FastAPI (MIT), Uvicorn (BSD), NumPy (BSD), OpenCV (Apache-2.0),
+# pdfminer.six (MIT), httpx (BSD), Pydantic (MIT). The engine comes from crates/pw-py.
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  "numpy>=1.26",
+  "opencv-python-headless>=4.9",
+  "pdfminer.six>=20231228",
+  "httpx>=0.27",
+  "pydantic>=2.6",
+]
+
+[project.optional-dependencies]
+# reportlab (BSD) only draws test PDFs.
+test = ["pytest>=8", "reportlab>=4"]
+
+[project.scripts]
+planwright-ai = "planwright_ai.app:main"
+
+[tool.setuptools]
+packages = ["planwright_ai"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

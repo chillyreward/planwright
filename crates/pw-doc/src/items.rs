@@ -525,6 +525,14 @@ impl ElectricalPoint {
             ElectricalMount::Ceiling { .. } => None,
         }
     }
+
+    /// Centre height above the floor of a wall point.
+    pub fn height(&self) -> Option<Mm> {
+        match &self.mount {
+            ElectricalMount::Wall { height, .. } => Some(*height),
+            ElectricalMount::Ceiling { .. } => None,
+        }
+    }
 }
 
 /// Size limits, shared by commands and the invariant check.

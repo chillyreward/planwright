@@ -16,6 +16,8 @@
 //! `--png out.png` (with `run`, `exec`, `export` or `render`) draws the 3D model on the CPU:
 //! `--size 1280x800`, `--yaw 60 --pitch -35` for the orbit view (degrees; the model is framed),
 //! or `--walk 7000,700,0` to stand at plan point (7000, 700) facing 0° with ceilings on.
+//! `--photo` path-traces it instead (sun, sky and the design's ceiling lights): `--samples 64`,
+//! `--no-sun`, `--guides` (also writes `.depth.png`, `.normal.png`, `.edges.png`).
 
 use std::process::ExitCode;
 
@@ -95,9 +97,8 @@ fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, String> {
         .map_err(|_| format!("{what}: `{text}` is not a number"))
 }
 
-/// Draws the 3D model to a PNG. Returns the number of triangles drawn.
-fn render_png(s: &Session, path: &str, args: &[String]) -> Result<usize, String> {
-    use pw_mesh::{Orbit, SceneOptions, Walker, build_scene};
+/// Draws the 3D model to a PNG (`--photo` path-traces it). Returns the number of triangles.
+fn render_png(s: &mut Session, path: &str, args: &[String]) -> Result<usize, String> {
     let (width, height) = match flag(args, "--size") {
         Some(t) => {
             let (w, h) = t.split_once('x').ok_or("--size is WIDTHxHEIGHT, e.g. 1280x800")?;
@@ -105,56 +106,47 @@ fn render_png(s: &Session, path: &str, args: &[String]) -> Result<usize, String>
         }
         None => (1280, 800),
     };
-    if !(16..=8192).contains(&width) || !(16..=8192).contains(&height) {
-        return Err("--size must be between 16 and 8192 pixels each way".into());
-    }
-    let doc = s.document();
-    let rooms = pw_topology::detect_rooms(doc);
-    let walk = flag(args, "--walk");
-    let scene = build_scene(
-        doc,
-        &rooms,
-        SceneOptions {
-            ceilings: walk.is_some(),
-            ..Default::default()
-        },
-    );
-    let camera = match walk {
+    let mut p = json!({ "width": width, "height": height, "path": path });
+    match flag(args, "--walk") {
         Some(t) => {
             let parts: Vec<&str> = t.split(',').collect();
             let [x, y, yaw] = parts.as_slice() else {
                 return Err("--walk is x,y,yawDegrees in plan millimetres".into());
             };
-            Walker::new(
-                number(x, "--walk")?,
-                number(y, "--walk")?,
-                number::<f32>(yaw, "--walk")?.to_radians(),
-            )
-            .camera()
+            p["walk"] = json!({
+                "x": number::<f64>(x, "--walk")?,
+                "y": number::<f64>(y, "--walk")?,
+                "yaw": number::<f64>(yaw, "--walk")?,
+                "pitch": flag(args, "--pitch").map(|v| number::<f64>(v, "--pitch")).transpose()?.unwrap_or(0.0),
+            });
         }
         None => {
-            let mut o = Orbit::default();
+            let mut v = json!({});
             if let Some(y) = flag(args, "--yaw") {
-                o.yaw = number::<f32>(y, "--yaw")?.to_radians();
+                v["yaw"] = json!(number::<f64>(y, "--yaw")?);
             }
-            if let Some(p) = flag(args, "--pitch") {
-                o.pitch = number::<f32>(p, "--pitch")?.clamp(-89.0, 89.0).to_radians();
+            if let Some(pi) = flag(args, "--pitch") {
+                v["pitch"] = json!(number::<f64>(pi, "--pitch")?);
             }
-            o.frame(scene.min, scene.max, width as f32 / height as f32);
-            o.camera()
+            p["view"] = v;
         }
+    }
+    let cmd = if args.iter().any(|a| a == "--photo") {
+        if let Some(n) = flag(args, "--samples") {
+            p["samples"] = json!(number::<u32>(n, "--samples")?);
+        }
+        if args.iter().any(|a| a == "--guides") {
+            p["guides"] = json!(true);
+        }
+        if args.iter().any(|a| a == "--no-sun") {
+            p["sun"] = json!(false);
+        }
+        "render.photo"
+    } else {
+        "render.view"
     };
-    let img = pw_mesh::render(&scene, &camera, width, height, 2);
-    let file = std::fs::File::create(path).map_err(|e| format!("could not write {path}: {e}"))?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    let mut writer = enc.write_header().map_err(|e| format!("{path}: {e}"))?;
-    writer
-        .write_image_data(&img.rgba)
-        .map_err(|e| format!("{path}: {e}"))?;
-    Ok(scene.triangle_count())
+    let r = exec(s, cmd, p)?;
+    Ok(r["triangles"].as_u64().unwrap_or(0) as usize)
 }
 
 fn warn(r: &Value) {
